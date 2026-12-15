@@ -17,6 +17,4 @@ CMakeFiles/
 /lib/
 /test/gflags_unittest_main.cc
 /test/gflags_unittest-main.cc
-/packages/
 CMakeLists.txt.user
-bazel-*

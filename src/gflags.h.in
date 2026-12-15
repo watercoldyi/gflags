@@ -55,7 +55,7 @@
 //       ./foo --noverbose --start=5 --end=100
 //
 // For more details, see
-//    doc/gflags.html
+//    https://gflags.github.io/gflags/
 //
 // --- A note about thread-safety:
 //

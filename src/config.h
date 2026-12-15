@@ -7,10 +7,7 @@
 // ---------------------------------------------------------------------------
 // System checks
 
-// CMake build configuration is written to defines.h file, unused by Bazel build
-#if !defined(GFLAGS_BAZEL_BUILD)
-#  include "defines.h"
-#endif
+#include "defines.h"
 
 // gcc requires this to get PRId64, etc.
 #if defined(HAVE_INTTYPES_H) && !defined(__STDC_FORMAT_MACROS)
