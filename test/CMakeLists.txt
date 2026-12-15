@@ -38,7 +38,8 @@ endif ()
 # STRIP_FLAG_HELP
 add_executable (gflags_strip_flags_test gflags_strip_flags_test.cc)
 # Make sure the --help output doesn't print the stripped text.
-add_gflags_test (strip_flags_help 1 "" "This text should be stripped out" gflags_strip_flags_test --help)
+add_gflags_test (strip_flags_help 0 "Options:" "This text should be stripped out" gflags_strip_flags_test --help)
+add_gflags_test (strip_flags_full 0 "gflags_reporting.cc:" "This text should be stripped out" gflags_strip_flags_test --helpfull)
 # Make sure the stripped text isn't in the binary at all.
 add_test (
   NAME strip_flags_binary
@@ -62,27 +63,36 @@ else ()
   set (SLASH "/")
 endif ()
 
-# First, just make sure the  gflags_unittest  works as-is
-add_gflags_test(unittest 0 "" "" gflags_unittest)
+# Extra arguments switch this executable to CLI test mode.
+add_test(NAME unittest COMMAND gflags_unittest)
+set_tests_properties(unittest PROPERTIES
+  ENVIRONMENT "SRCDIR=${CMAKE_CURRENT_SOURCE_DIR}"
+  PASS_REGULAR_EXPRESSION "Passed [0-9]+ tests")
 
-# --help should show all flags, including flags from gflags_reporting
-add_gflags_test(help-reporting 1 "${SLASH}gflags_reporting.cc:" ""  gflags_unittest  --help)
+# Compact help includes application flags from all modules, without diagnostics.
+add_gflags_test(help-reporting 0 "-h, --help" "Flags from" gflags_unittest --help)
+add_gflags_test(help-short-alias 0 "--test_bool " "--flagfile" gflags_unittest -h)
+add_gflags_test(help-single-dash 0 "--tldflag1 <int32>" "--helpmatch" gflags_unittest -help)
+add_gflags_test(help-completion 0 "--helpfull" "--tab_completion" gflags_unittest --help)
+add_gflags_test(help-no-current 0 "--changeable_string_var <string>" "currently:" gflags_unittest --changeable_string_var 2 --help)
+add_gflags_test(help-default 0 "default: true]" "type: bool" gflags_unittest --help)
+add_gflags_test(help-after-separator 0 "PASS" "Options:" gflags_unittest -- -h)
 
 # Make sure that --help prints even very long helpstrings.
-add_gflags_test(long-helpstring 1 "end of a long helpstring" ""  gflags_unittest  --help)
+add_gflags_test(long-helpstring 0 "end of a long helpstring" ""  gflags_unittest  --help)
 
-# Make sure --help reflects flag changes made before flag-parsing
-add_gflags_test(changed_bool1 1 "-changed_bool1 (changed) type: bool default: true" ""  gflags_unittest  --help)
-add_gflags_test(changed_bool2 1 "-changed_bool2 (changed) type: bool default: false currently: true" ""  gflags_unittest  --help)
+# Make sure --helpfull reflects flag changes made before flag-parsing
+add_gflags_test(changed_bool1 0 "-changed_bool1 (changed) type: bool default: true" ""  gflags_unittest  --helpfull)
+add_gflags_test(changed_bool2 0 "-changed_bool2 (changed) type: bool default: false currently: true" ""  gflags_unittest  --helpfull)
 # And on the command-line, too
-add_gflags_test(changeable_string_var 1 "-changeable_string_var () type: string default: \"1\" currently: \"2\"" ""  gflags_unittest  --changeable_string_var 2 --help)
+add_gflags_test(changeable_string_var 0 "-changeable_string_var () type: string default: \"1\" currently: \"2\"" ""  gflags_unittest  --changeable_string_var 2 --helpfull)
 
 # --nohelp and --help=false should be as if we didn't say anything
 add_gflags_test(nohelp     0 "PASS" ""  gflags_unittest  --nohelp)
 add_gflags_test(help=false 0 "PASS" ""  gflags_unittest  --help=false)
 
-# --helpfull is the same as help
-add_gflags_test(helpfull 1 "${SLASH}gflags_reporting.cc:" ""  gflags_unittest  --helpfull)
+# --helpfull includes the built-in flags.
+add_gflags_test(helpfull 0 "${SLASH}gflags_reporting.cc:" ""  gflags_unittest  --helpfull)
 
 # --helpshort should show only flags from the  gflags_unittest  itself
 add_gflags_test(helpshort 1 "${SLASH}gflags_unittest.cc:" "${SLASH}gflags_reporting.cc:"  gflags_unittest  --helpshort)
@@ -113,7 +123,6 @@ add_gflags_test(helpmatch=nosuchsubstring 1 "No modules matched" "${SLASH}gflags
 add_gflags_test(helpon=nosuchmodule       1 "No modules matched" "${SLASH}gflags_unittest.cc:"  gflags_unittest  -helpon=nosuchmodule)
 
 # helppackage shows all the flags in the same dir as this unittest
-# --help should show all flags, including flags from google.cc
 add_gflags_test(helppackage 1 "${SLASH}gflags_reporting.cc:" ""  gflags_unittest  --helppackage)
 
 # xml!
@@ -193,7 +202,7 @@ endif ()
 # ----------------------------------------------------------------------------
 # configure Python script which configures and builds a test project
 if (BUILD_NC_TESTS OR BUILD_CONFIG_TESTS)
-  find_package (PythonInterp)
+  find_program (PYTHON_EXECUTABLE NAMES python3 python)
   if (NOT PYTHON_EXECUTABLE)
     message (FATAL_ERROR "No Python installation found! It is required by the (negative) compilation tests."
                          " Either install Python or set BUILD_NC_TESTS and BUILD_CONFIG_TESTS to FALSE.")
@@ -204,8 +213,8 @@ if (BUILD_NC_TESTS OR BUILD_CONFIG_TESTS)
     set (srcdir "${CMAKE_CURRENT_SOURCE_DIR}/${srcdir}")
     add_test (
       NAME    "${name}"
-      COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/build.py" 
-                    ${name} ${srcdir} ${expect_fail}
+      COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/build.py"
+                    ${name} ${srcdir} ${expect_fail} "$<CONFIG>"
     )
   endfunction ()
 endif ()

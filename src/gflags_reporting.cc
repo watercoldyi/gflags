@@ -62,14 +62,14 @@
 
 
 // The 'reporting' flags.  They all call gflags_exitfunc().
-DEFINE_bool  (help,        false, "show help on all flags [tip: all flags can have two dashes]");
-DEFINE_bool  (helpfull,    false, "show help on all flags -- same as -help");
-DEFINE_bool  (helpshort,   false, "show help on only the main module for this program");
-DEFINE_string(helpon,      "",    "show help on the modules named by this flag value");
-DEFINE_string(helpmatch,   "",    "show help on modules whose name contains the specified substr");
-DEFINE_bool  (helppackage, false, "show help on all modules in the main package");
-DEFINE_bool  (helpxml,     false, "produce an xml version of help");
-DEFINE_bool  (version,     false, "show version and build info and exit");
+GFLAGS_DEFINE_BUILTIN(bool, help, false, "show application options");
+GFLAGS_DEFINE_BUILTIN(bool, helpfull, false, "show all options, including gflags options");
+GFLAGS_DEFINE_BUILTIN(bool, helpshort, false, "show help on only the main module for this program");
+GFLAGS_DEFINE_BUILTIN(string, helpon, "", "show help on the modules named by this flag value");
+GFLAGS_DEFINE_BUILTIN(string, helpmatch, "", "show help on modules whose name contains the specified substr");
+GFLAGS_DEFINE_BUILTIN(bool, helppackage, false, "show help on all modules in the main package");
+GFLAGS_DEFINE_BUILTIN(bool, helpxml, false, "produce an xml version of help");
+GFLAGS_DEFINE_BUILTIN(bool, version, false, "show version and build info and exit");
 
 
 namespace GFLAGS_NAMESPACE {
@@ -129,13 +129,13 @@ string DescribeOneFlag(const CommandLineFlagInfo& flag) {
     assert(static_cast<size_t>(chars_left)
             == strlen(c_string));  // Unless there's a \0 in there?
     const char* newline = strchr(c_string, '\n');
-    if (newline == NULL && chars_in_line+chars_left < kLineLength) {
+    if (newline == nullptr && chars_in_line+chars_left < kLineLength) {
       // The whole remainder of the string fits on this line
       final_string += c_string;
       chars_in_line += chars_left;
       break;
     }
-    if (newline != NULL && newline - c_string < kLineLength - chars_in_line) {
+    if (newline != nullptr && newline - c_string < kLineLength - chars_in_line) {
       int n = static_cast<int>(newline - c_string);
       final_string.append(c_string, n);
       chars_left -= n + 1;
@@ -221,8 +221,8 @@ static string DescribeOneFlagInXML(const CommandLineFlagInfo& flag) {
 //    to stdout in a user-readable format (that's what --help uses).
 //    The Restrict() version limits what flags are shown.
 //    ShowXMLOfFlags() prints the flag-value information to stdout
-//    in a machine-readable format.  In all cases, the flags are
-//    sorted: first by filename they are defined in, then by flagname.
+//    in a machine-readable format.
+//    The compact list is sorted by name. Detailed reports group flags by file.
 // --------------------------------------------------------------------
 
 static const char* Basename(const char* filename) {
@@ -241,7 +241,7 @@ static bool FileMatchesSubstring(const string& filename,
   for (vector<string>::const_iterator target = substrings.begin();
        target != substrings.end();
        ++target) {
-    if (strstr(filename.c_str(), target->c_str()) != NULL)
+    if (strstr(filename.c_str(), target->c_str()) != nullptr)
       return true;
     // If the substring starts with a '/', that means that we want
     // the string to be at the beginning of a directory component.
@@ -292,20 +292,67 @@ static void ShowUsageWithFlagsMatching(const char *argv0,
     }
   }
   if (!found_match && !substrings.empty()) {
-    fprintf(stdout, "\n  No modules matched: use -help\n");
+    fprintf(stdout, "\n  No modules matched: use --helpfull\n");
   }
 }
 
 void ShowUsageWithFlagsRestrict(const char *argv0, const char *restrict_) {
   vector<string> substrings;
-  if (restrict_ != NULL && *restrict_ != '\0') {
+  if (restrict_ != nullptr && *restrict_ != '\0') {
     substrings.push_back(restrict_);
   }
   ShowUsageWithFlagsMatching(argv0, substrings);
 }
 
+static string OptionLabel(const CommandLineFlagInfo& flag) {
+  string label = "--" + flag.name;
+  if (flag.type != "bool") label += " <" + flag.type + ">";
+  return label;
+}
+
 void ShowUsageWithFlags(const char *argv0) {
-  ShowUsageWithFlagsRestrict(argv0, "");
+  const char* usage = UsageMessage();
+  if (*usage)
+    fprintf(stdout, "%s%s", usage, usage[strlen(usage) - 1] == '\n' ? "" : "\n");
+  else
+    fprintf(stdout, "Usage: %s [options]\n", Basename(argv0));
+  fprintf(stdout, "\nOptions:\n");
+
+  vector<CommandLineFlagInfo> flags;
+  GetApplicationFlags(&flags);
+  bool short_help = true;
+  int width = 10;  // --helpfull
+  for (size_t i = 0; i < flags.size(); ++i) {
+    if (flags[i].name == "h") short_help = false;
+    if (flags[i].description == kStrippedFlagHelp) continue;
+    const int length = static_cast<int>(OptionLabel(flags[i]).size());
+    if (length > width && length <= 30) width = length;
+  }
+
+  bool printed = false;
+  for (size_t i = 0; i < flags.size(); ++i) {
+    const CommandLineFlagInfo& flag = flags[i];
+    if (flag.description == kStrippedFlagHelp) continue;
+    const string label = OptionLabel(flag);
+    string text = flag.description;
+    if (!flag.default_value.empty() &&
+        !(flag.type == "bool" && flag.default_value == "false")) {
+      if (!text.empty()) text += "  ";
+      text += "[" + PrintStringFlagsWithQuotes(flag, "default", false) + "]";
+    }
+    if (text.empty())
+      fprintf(stdout, "  %s\n", label.c_str());
+    else if (label.size() > static_cast<size_t>(width))
+      fprintf(stdout, "  %s\n    %s\n", label.c_str(), text.c_str());
+    else
+      fprintf(stdout, "  %-*s  %s\n", width, label.c_str(), text.c_str());
+    printed = true;
+  }
+  if (printed) fputc('\n', stdout);
+  fprintf(stdout, "  %-*s  Show this help message\n", width,
+          short_help ? "-h, --help" : "--help");
+  fprintf(stdout, "  %-*s  Show all options\n", width, "--helpfull");
+  fprintf(stdout, "  %-*s  Show version\n", width, "--version");
 }
 
 // Convert the help, program, and usage to xml.
@@ -383,10 +430,13 @@ void HandleCommandLineHelpFlags() {
     ShowUsageWithFlagsMatching(progname, substrings);
     gflags_exitfunc(1);
 
-  } else if (FLAGS_help || FLAGS_helpfull) {
-    // show all options
-    ShowUsageWithFlagsRestrict(progname, "");   // empty restrict
-    gflags_exitfunc(1);
+  } else if (FLAGS_helpfull) {
+    ShowUsageWithFlagsRestrict(progname, "");
+    gflags_exitfunc(0);
+
+  } else if (FLAGS_help) {
+    ShowUsageWithFlags(progname);
+    gflags_exitfunc(0);
 
   } else if (!FLAGS_helpon.empty()) {
     string restrict_ = PATH_SEPARATOR + FLAGS_helpon + ".";
@@ -432,7 +482,6 @@ void HandleCommandLineHelpFlags() {
 
   } else if (FLAGS_version) {
     ShowVersion();
-    // Unlike help, we may be asking for version in a script, so return 0
     gflags_exitfunc(0);
 
   }

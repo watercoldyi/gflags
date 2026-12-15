@@ -19,27 +19,29 @@
 ## depend on the gflags library should link to the "gflags::gflags" library target.
 ##
 ## Example CMakeLists.txt of user project which requires separate gflags installation:
-##   cmake_minimum_required(VERSION 2.8.12 FATAL_ERROR)
+##   cmake_minimum_required(VERSION 3.10)
 ##
 ##   project(Foo)
 ##
+##   set(GFLAGS_USE_TARGET_NAMESPACE ON)
 ##   find_package(gflags REQUIRED)
 ##
 ##   add_executable(foo src/foo.cc)
 ##   target_link_libraries(foo gflags::gflags)
 ##
 ## Example CMakeLists.txt of user project which requires separate single-threaded static gflags installation:
-##   cmake_minimum_required(VERSION 2.8.12 FATAL_ERROR)
+##   cmake_minimum_required(VERSION 3.10)
 ##
 ##   project(Foo)
 ##
+##   set(GFLAGS_USE_TARGET_NAMESPACE ON)
 ##   find_package(gflags COMPONENTS nothreads_static)
 ##
 ##   add_executable(foo src/foo.cc)
 ##   target_link_libraries(foo gflags::gflags)
 ##
 ## Example CMakeLists.txt of super-project which contains gflags source tree:
-##   cmake_minimum_required(VERSION 2.8.12 FATAL_ERROR)
+##   cmake_minimum_required(VERSION 3.10)
 ##
 ##   project(Foo)
 ##
@@ -51,8 +53,6 @@
 ## Variables to configure the source files:
 ## - GFLAGS_IS_A_DLL
 ## - GFLAGS_NAMESPACE
-## - GFLAGS_ATTRIBUTE_UNUSED
-## - GFLAGS_INTTYPES_FORMAT
 ##
 ## Variables to configure the build:
 ## - GFLAGS_SOVERSION
@@ -71,18 +71,6 @@
 
 cmake_minimum_required (VERSION 3.10 FATAL_ERROR)
 
-if (POLICY CMP0042)
-  cmake_policy (SET CMP0042 NEW)
-endif ()
-
-if (POLICY CMP0048)
-  cmake_policy (SET CMP0048 NEW)
-endif ()
-
-if (POLICY CMP0063)
-  cmake_policy (SET CMP0063 NEW)
-endif ()
-
 # ----------------------------------------------------------------------------
 # includes
 include ("${CMAKE_CURRENT_SOURCE_DIR}/cmake/utils.cmake")
@@ -95,14 +83,6 @@ set (PACKAGE_DESCRIPTION "A commandline flags library that allows for distribute
 set (PACKAGE_URL         "http://gflags.github.io/gflags")
 
 project (${PACKAGE_NAME} VERSION ${PACKAGE_VERSION} LANGUAGES CXX)
-if (CMAKE_VERSION VERSION_LESS 3.4)
-  # C language still needed because the following required CMake modules
-  # (or their dependencies, respectively) are not correctly handling
-  # the case where only CXX is enabled
-  # - CheckTypeSize.cmake (fixed in CMake 3.1, cf. https://cmake.org/Bug/view.php?id=14056)
-  # - FindThreads.cmake   (fixed in CMake 3.4, cf. https://cmake.org/Bug/view.php?id=14905)
-  enable_language (C)
-endif ()
 
 version_numbers (
   ${PACKAGE_VERSION}
@@ -221,7 +201,6 @@ set (GFLAGS_INCLUDE_DIR "${INCLUDE_DIR}")
 # system checks
 include (CheckTypeSize)
 include (CheckIncludeFileCXX)
-include (CheckCXXSymbolExists)
 
 if (WIN32 AND NOT CYGWIN)
   set (OS_WINDOWS 1)
@@ -230,87 +209,11 @@ else ()
 endif ()
 
 if (MSVC)
-  set (HAVE_SYS_TYPES_H 1)
-  set (HAVE_STDDEF_H    1) # used by CheckTypeSize module
-  set (HAVE_UNISTD_H    0)
-  set (HAVE_SYS_STAT_H  1)
-  set (HAVE_SHLWAPI_H   1)
-  if (MSVC_VERSION VERSION_LESS 1600)
-    check_include_file_cxx ("stdint.h" HAVE_STDINT_H)
-    bool_to_int (HAVE_STDINT_H)  # used in #if directive
-  else ()
-    set (HAVE_STDINT_H 1)
-  endif ()
-  if (MSVC_VERSION VERSION_LESS 1800)
-    check_include_file_cxx ("inttypes.h" HAVE_INTTYPES_H)
-    bool_to_int (HAVE_INTTYPES_H)  # used in #if directive
-  else ()
-    set (HAVE_INTTYPES_H 1)
-  endif ()
+  set (HAVE_SHLWAPI_H 1)
 else ()
-  foreach (fname IN ITEMS unistd stdint inttypes sys/types sys/stat fnmatch)
-    string (TOUPPER "${fname}" FNAME)
-    string (REPLACE "/" "_" FNAME "${FNAME}")
-    if (NOT HAVE_${FNAME}_H)
-      check_include_file_cxx ("${fname}.h" HAVE_${FNAME}_H)
-    endif ()
-  endforeach ()
+  check_include_file_cxx ("fnmatch.h" HAVE_FNMATCH_H)
   if (NOT HAVE_FNMATCH_H AND OS_WINDOWS)
     check_include_file_cxx ("shlwapi.h" HAVE_SHLWAPI_H)
-  endif ()
-  # the following are used in #if directives not #ifdef
-  bool_to_int (HAVE_STDINT_H)
-  bool_to_int (HAVE_SYS_TYPES_H)
-  bool_to_int (HAVE_INTTYPES_H)
-endif ()
-
-gflags_define (STRING INTTYPES_FORMAT "Format of integer types: \"C99\" (uint32_t), \"BSD\" (u_int32_t), \"VC7\" (__int32)" "")
-gflags_property (INTTYPES_FORMAT STRINGS "C99;BSD;VC7")
-gflags_property (INTTYPES_FORMAT ADVANCED TRUE)
-if (NOT INTTYPES_FORMAT)
-  set (TYPES uint32_t u_int32_t)
-  if (MSVC)
-    list (INSERT TYPES 0 __int32)
-  endif ()
-  foreach (type IN LISTS TYPES)
-    check_type_size (${type} ${type} LANGUAGE CXX)
-    if (HAVE_${type})
-      break ()
-    endif ()
-  endforeach ()
-  if (HAVE_uint32_t)
-    gflags_set (INTTYPES_FORMAT C99)
-  elseif (HAVE_u_int32_t)
-    gflags_set (INTTYPES_FORMAT BSD)
-  elseif (HAVE___int32)
-    gflags_set (INTTYPES_FORMAT VC7)
-  else ()
-    gflags_property (INTTYPES_FORMAT ADVANCED FALSE)
-    message (FATAL_ERROR "Do not know how to define a 32-bit integer quantity on your system!"
-                         " Neither uint32_t, u_int32_t, nor __int32 seem to be available."
-                         " Set [GFLAGS_]INTTYPES_FORMAT to either C99, BSD, or VC7 and try again.")
-  endif ()
-endif ()
-# use of special characters in strings to circumvent bug #0008226
-if ("^${INTTYPES_FORMAT}$" STREQUAL "^WIN$")
-  gflags_set (INTTYPES_FORMAT VC7)
-endif ()
-if (NOT INTTYPES_FORMAT MATCHES "^(C99|BSD|VC7)$")
-  message (FATAL_ERROR "Invalid value for [GFLAGS_]INTTYPES_FORMAT! Choose one of \"C99\", \"BSD\", or \"VC7\"")
-endif ()
-set (GFLAGS_INTTYPES_FORMAT "${INTTYPES_FORMAT}")
-set (GFLAGS_INTTYPES_FORMAT_C99 0)
-set (GFLAGS_INTTYPES_FORMAT_BSD 0)
-set (GFLAGS_INTTYPES_FORMAT_VC7 0)
-set ("GFLAGS_INTTYPES_FORMAT_${INTTYPES_FORMAT}" 1)
-
-if (MSVC)
-  set (HAVE_strtoll 0)
-  set (HAVE_strtoq  0)
-else ()
-  check_cxx_symbol_exists (strtoll stdlib.h HAVE_STRTOLL)
-  if (NOT HAVE_STRTOLL)
-    check_cxx_symbol_exists (strtoq stdlib.h HAVE_STRTOQ)
   endif ()
 endif ()
 
@@ -371,21 +274,8 @@ set (GFLAGS_SRCS
   "gflags_completions.cc"
 )
 
-if (OS_WINDOWS)
-  list (APPEND PRIVATE_HDRS "windows_port.h")
-  list (APPEND GFLAGS_SRCS  "windows_port.cc")
-endif ()
-
 # ----------------------------------------------------------------------------
 # configure source files
-if (NOT DEFINED GFLAGS_ATTRIBUTE_UNUSED)
-  if (CMAKE_COMPILER_IS_GNUCXX)
-    set (GFLAGS_ATTRIBUTE_UNUSED "__attribute((unused))")
-  else ()
-    set (GFLAGS_ATTRIBUTE_UNUSED)
-  endif ()
-endif ()
-
 # whenever we build a shared library (DLL on Windows), configure the public
 # headers of the API for use of this shared library rather than the optionally
 # also build statically linked library; users can override GFLAGS_DLL_DECL
@@ -461,6 +351,7 @@ foreach (TYPE IN ITEMS STATIC SHARED)
       if (BUILD_gflags${opts}_LIB)
         set (target_name "gflags${opts}_${type}")
         add_library (${target_name} ${TYPE} ${GFLAGS_SRCS} ${PRIVATE_HDRS} ${PUBLIC_HDRS})
+        target_compile_features (${target_name} PUBLIC cxx_std_17)
         set_target_properties (${target_name} PROPERTIES
           OUTPUT_NAME "gflags${opts}${type_suffix}"
           VERSION     "${PACKAGE_VERSION}"

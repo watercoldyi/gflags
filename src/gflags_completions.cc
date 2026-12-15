@@ -65,11 +65,11 @@ using std::string;
 using std::vector;
 
 
-DEFINE_string(tab_completion_word, "",
+GFLAGS_DEFINE_BUILTIN(string, tab_completion_word, "",
               "If non-empty, HandleCommandLineCompletions() will hijack the "
               "process and attempt to do bash-style command line flag "
               "completion on this value.");
-DEFINE_int32(tab_completion_columns, 80,
+GFLAGS_DEFINE_BUILTIN(int32, tab_completion_columns, 80,
              "Number of columns to use in output for tab completion");
 
 

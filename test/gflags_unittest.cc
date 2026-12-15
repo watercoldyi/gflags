@@ -34,16 +34,12 @@
 
 #include <gflags/gflags.h>
 
-#include "config.h"
-#include "util.h"
+#include "test_util.h"
 
 #include <math.h>       // for isinf() and isnan()
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef HAVE_UNISTD_H
-#  include <unistd.h>   // for unlink()
-#endif
 #include <vector>
 #include <string>
 TEST_INIT
@@ -259,19 +255,9 @@ static const char* GetFlagFileFlag() {
 }
 
 
-// Defining a variable of type CompileAssertTypesEqual<T1, T2> will cause a
-// compiler error iff T1 and T2 are different types.
-template <typename T1, typename T2>
-struct CompileAssertTypesEqual;
-
-template <typename T>
-struct CompileAssertTypesEqual<T, T> {
-};
-
-
 template <typename Expected, typename Actual>
-void AssertIsType(Actual& x) {
-  CompileAssertTypesEqual<Expected, Actual>();
+void AssertIsType(Actual&) {
+  static_assert(std::is_same_v<Expected, Actual>);
 }
 
 // Verify all the flags are the right type.
@@ -1222,8 +1208,8 @@ TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
     NULL,
   };
 
-  EXPECT_EQ(2, ParseTestFlag(true, arraysize(argv) - 1, argv));
-  EXPECT_EQ(2, ParseTestFlag(false, arraysize(argv) - 1, argv));
+  EXPECT_EQ(2, ParseTestFlag(true, std::size(argv) - 1, argv));
+  EXPECT_EQ(2, ParseTestFlag(false, std::size(argv) - 1, argv));
 }
 
 TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
@@ -1234,8 +1220,8 @@ TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
     NULL,
   };
 
-  EXPECT_EQ(2, ParseTestFlag(true, arraysize(argv) - 1, argv));
-  EXPECT_EQ(2, ParseTestFlag(false, arraysize(argv) - 1, argv));
+  EXPECT_EQ(2, ParseTestFlag(true, std::size(argv) - 1, argv));
+  EXPECT_EQ(2, ParseTestFlag(false, std::size(argv) - 1, argv));
 }
 
 TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
@@ -1247,8 +1233,8 @@ TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
     NULL,
   };
 
-  EXPECT_EQ(2, ParseTestFlag(true, arraysize(argv) - 1, argv));
-  EXPECT_EQ(2, ParseTestFlag(false, arraysize(argv) - 1, argv));
+  EXPECT_EQ(2, ParseTestFlag(true, std::size(argv) - 1, argv));
+  EXPECT_EQ(2, ParseTestFlag(false, std::size(argv) - 1, argv));
 }
 
 TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
@@ -1260,8 +1246,8 @@ TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
     NULL,
   };
 
-  EXPECT_EQ(3, ParseTestFlag(true, arraysize(argv) - 1, argv));
-  EXPECT_EQ(3, ParseTestFlag(false, arraysize(argv) - 1, argv));
+  EXPECT_EQ(3, ParseTestFlag(true, std::size(argv) - 1, argv));
+  EXPECT_EQ(3, ParseTestFlag(false, std::size(argv) - 1, argv));
 }
 
 TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
@@ -1274,8 +1260,8 @@ TEST(ParseCommandLineFlagsUsesLastDefinitionTest,
     NULL,
   };
 
-  EXPECT_EQ(3, ParseTestFlag(true, arraysize(argv) - 1, argv));
-  EXPECT_EQ(3, ParseTestFlag(false, arraysize(argv) - 1, argv));
+  EXPECT_EQ(3, ParseTestFlag(true, std::size(argv) - 1, argv));
+  EXPECT_EQ(3, ParseTestFlag(false, std::size(argv) - 1, argv));
 }
 
 TEST(ParseCommandLineFlagsAndDashArgs, TwoDashArgFirst) {
@@ -1286,8 +1272,8 @@ TEST(ParseCommandLineFlagsAndDashArgs, TwoDashArgFirst) {
     NULL,
   };
 
-  EXPECT_EQ(-1, ParseTestFlag(true, arraysize(argv) - 1, argv));
-  EXPECT_EQ(-1, ParseTestFlag(false, arraysize(argv) - 1, argv));
+  EXPECT_EQ(-1, ParseTestFlag(true, std::size(argv) - 1, argv));
+  EXPECT_EQ(-1, ParseTestFlag(false, std::size(argv) - 1, argv));
 }
 
 TEST(ParseCommandLineFlagsAndDashArgs, TwoDashArgMiddle) {
@@ -1299,8 +1285,8 @@ TEST(ParseCommandLineFlagsAndDashArgs, TwoDashArgMiddle) {
     NULL,
   };
 
-  EXPECT_EQ(7, ParseTestFlag(true, arraysize(argv) - 1, argv));
-  EXPECT_EQ(7, ParseTestFlag(false, arraysize(argv) - 1, argv));
+  EXPECT_EQ(7, ParseTestFlag(true, std::size(argv) - 1, argv));
+  EXPECT_EQ(7, ParseTestFlag(false, std::size(argv) - 1, argv));
 }
 
 TEST(ParseCommandLineFlagsAndDashArgs, OneDashArg) {
@@ -1311,8 +1297,8 @@ TEST(ParseCommandLineFlagsAndDashArgs, OneDashArg) {
     NULL,
   };
 
-  EXPECT_EQ(0, ParseTestFlag(true, arraysize(argv) - 1, argv));
-  EXPECT_EQ(0, ParseTestFlag(false, arraysize(argv) - 1, argv));
+  EXPECT_EQ(0, ParseTestFlag(true, std::size(argv) - 1, argv));
+  EXPECT_EQ(0, ParseTestFlag(false, std::size(argv) - 1, argv));
 }
 
 #ifdef GTEST_HAS_DEATH_TEST
@@ -1324,9 +1310,9 @@ TEST(ParseCommandLineFlagsUnknownFlagDeathTest,
     NULL,
   };
 
-  EXPECT_DEATH(ParseTestFlag(true, arraysize(argv) - 1, argv),
+  EXPECT_DEATH(ParseTestFlag(true, std::size(argv) - 1, argv),
                "unknown command line flag.*");
-  EXPECT_DEATH(ParseTestFlag(false, arraysize(argv) - 1, argv),
+  EXPECT_DEATH(ParseTestFlag(false, std::size(argv) - 1, argv),
                "unknown command line flag.*");
 }
 
@@ -1338,9 +1324,9 @@ TEST(ParseCommandLineFlagsUnknownFlagDeathTest,
     NULL,
   };
 
-  EXPECT_DEATH(ParseTestFlag(true, arraysize(argv) - 1, argv),
+  EXPECT_DEATH(ParseTestFlag(true, std::size(argv) - 1, argv),
                "unknown command line flag.*");
-  EXPECT_DEATH(ParseTestFlag(false, arraysize(argv) - 1, argv),
+  EXPECT_DEATH(ParseTestFlag(false, std::size(argv) - 1, argv),
                "unknown command line flag.*");
 }
 
@@ -1352,9 +1338,9 @@ TEST(ParseCommandLineFlagsUnknownFlagDeathTest,
     NULL,
   };
 
-  EXPECT_DEATH(ParseTestFlag(true, arraysize(argv) - 1, argv),
+  EXPECT_DEATH(ParseTestFlag(true, std::size(argv) - 1, argv),
                "boolean value .* specified for .* command line flag");
-  EXPECT_DEATH(ParseTestFlag(false, arraysize(argv) - 1, argv),
+  EXPECT_DEATH(ParseTestFlag(false, std::size(argv) - 1, argv),
                "boolean value .* specified for .* command line flag");
 }
 #endif
@@ -1395,7 +1381,7 @@ TEST(FlagsValidator, ValidFlagViaArgv) {
     NULL,
   };
   EXPECT_TRUE(RegisterFlagValidator(&FLAGS_test_flag, &ValidateTestFlagIs5));
-  EXPECT_EQ(5, ParseTestFlag(true, arraysize(argv) - 1, argv));
+  EXPECT_EQ(5, ParseTestFlag(true, std::size(argv) - 1, argv));
   // Undo the flag validator setting
   EXPECT_TRUE(RegisterFlagValidator(&FLAGS_test_flag, NULL));
 }
@@ -1428,7 +1414,7 @@ TEST(FlagsValidatorDeathTest, InvalidFlagViaArgv) {
     NULL,
   };
   EXPECT_TRUE(RegisterFlagValidator(&FLAGS_test_flag, &ValidateTestFlagIs5));
-  EXPECT_DEATH(ParseTestFlag(true, arraysize(argv) - 1, argv),
+  EXPECT_DEATH(ParseTestFlag(true, std::size(argv) - 1, argv),
                "ERROR: failed validation of new value '50' for flag 'test_flag'");
   EXPECT_TRUE(RegisterFlagValidator(&FLAGS_test_flag, NULL));
 }
@@ -1465,7 +1451,7 @@ TEST(FlagsValidatorDeathTest, InvalidFlagNeverSet) {
     NULL,
   };
   EXPECT_TRUE(RegisterFlagValidator(&FLAGS_test_flag, &ValidateTestFlagIs5));
-  EXPECT_DEATH(ParseTestFlag(true, arraysize(argv) - 1, argv),
+  EXPECT_DEATH(ParseTestFlag(true, std::size(argv) - 1, argv),
                "ERROR: --test_flag must be set on the commandline");
 }
 #endif
@@ -1532,7 +1518,7 @@ static int main(int argc, char **argv) {
   // test with a real --help flag kinda annoying, unfortunately.
   const char* test_argv[] = { "/test/argv/for/gflags_unittest",
                               "argv 2", "3rd argv", "argv #4" };
-  SetArgv(arraysize(test_argv), test_argv);
+  SetArgv(std::size(test_argv), test_argv);
 
   // The first arg is the usage message, also important for testing.
   string usage_message = (string(GetArgv0()) +

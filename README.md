@@ -4,11 +4,21 @@
 
 ## 构建和测试
 
+需要 CMake 3.10 或更高版本和支持 C++17 的编译器及标准库。链接 gflags 的 CMake 目标会自动继承 C++17 要求。
+
 ```sh
 cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+## 命令行帮助
+
+- `-h`、`-help` 和 `--help` 按名称列出应用参数，隐藏源码路径和当前值。应用已定义 `h` 时，`-h` 仍按应用定义解析。
+- `--helpfull` 按源文件列出全部参数，包括 gflags 内置参数和已修改的当前值。
+- `--version` 显示版本信息。
+
+以上帮助和版本命令正常输出后返回 `0`。
 
 ## 作为子目录引入
 
