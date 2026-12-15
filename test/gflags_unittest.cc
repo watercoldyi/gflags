@@ -588,6 +588,40 @@ TEST(SetFlagValueTest, DifferentRadices) {
             SetCommandLineOption("test_int32", "010"));
 }
 
+TEST(SetFlagValueTest, IntegerLimits) {
+  EXPECT_NE("", SetCommandLineOption("test_int32", "-2147483648"));
+  EXPECT_EQ(INT32_MIN, FLAGS_test_int32);
+  EXPECT_EQ("", SetCommandLineOption("test_int32", "-2147483649"));
+  EXPECT_EQ("", SetCommandLineOption("test_int32", "0x80000000"));
+  EXPECT_EQ(INT32_MIN, FLAGS_test_int32);
+
+  EXPECT_NE("", SetCommandLineOption("test_uint32", "0XFFFFFFFF"));
+  EXPECT_EQ("", SetCommandLineOption("test_uint32", "4294967296"));
+  EXPECT_EQ(UINT32_MAX, FLAGS_test_uint32);
+
+  EXPECT_NE("", SetCommandLineOption("test_int64", "-9223372036854775808"));
+  EXPECT_EQ("", SetCommandLineOption("test_int64", "9223372036854775808"));
+  EXPECT_EQ(INT64_MIN, FLAGS_test_int64);
+
+  EXPECT_NE("", SetCommandLineOption("test_uint64", "18446744073709551615"));
+  EXPECT_EQ("", SetCommandLineOption("test_uint64", "18446744073709551616"));
+  EXPECT_EQ(UINT64_MAX, FLAGS_test_uint64);
+}
+
+TEST(SetFlagValueTest, IntegerSyntax) {
+  EXPECT_NE("", SetCommandLineOption("test_int32", " \t+010"));
+  EXPECT_EQ(10, FLAGS_test_int32);
+  EXPECT_NE("", SetCommandLineOption("test_uint64", " +42"));
+  for (const char* invalid : {"   ", "\t", "+", "+-1", "0x", "0x-1", "1 "}) {
+    EXPECT_EQ("", SetCommandLineOption("test_int32", invalid));
+    EXPECT_EQ("", SetCommandLineOption("test_uint64", invalid));
+  }
+  EXPECT_EQ("", SetCommandLineOption("test_uint64", "\t-1"));
+  EXPECT_EQ("", SetCommandLineOption("test_uint32", " \n-1"));
+  EXPECT_EQ(10, FLAGS_test_int32);
+  EXPECT_EQ(42, FLAGS_test_uint64);
+}
+
 // Tests what happens when you try to set a flag to an illegal value
 TEST(SetFlagValueTest, IllegalValues) {
   FLAGS_test_bool = true;

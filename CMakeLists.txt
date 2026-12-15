@@ -108,9 +108,7 @@ endif ()
 # tree of a project that uses it, no variables should be added to the CMake cache;
 # users may set the non-cached variable GFLAGS_IS_SUBPROJECT before add_subdirectory(gflags)
 if (NOT DEFINED GFLAGS_IS_SUBPROJECT)
-  get_filename_component(CMAKE_SOURCE_DIR "${CMAKE_SOURCE_DIR}" ABSOLUTE)
-  get_filename_component(PROJECT_SOURCE_DIR "${PROJECT_SOURCE_DIR}" ABSOLUTE)
-  if ("^${CMAKE_SOURCE_DIR}$" STREQUAL "^${PROJECT_SOURCE_DIR}$")
+  if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
     set (GFLAGS_IS_SUBPROJECT FALSE)
   else ()
     set (GFLAGS_IS_SUBPROJECT TRUE)
@@ -199,7 +197,6 @@ set (GFLAGS_INCLUDE_DIR "${INCLUDE_DIR}")
 
 # ----------------------------------------------------------------------------
 # system checks
-include (CheckTypeSize)
 include (CheckIncludeFileCXX)
 
 if (WIN32 AND NOT CYGWIN)
@@ -218,41 +215,17 @@ else ()
 endif ()
 
 if (BUILD_gflags_LIB)
-  set (CMAKE_THREAD_PREFER_PTHREAD TRUE)
-  find_package (Threads)
-  if (Threads_FOUND AND CMAKE_USE_PTHREADS_INIT)
-    set (HAVE_PTHREAD 1)
-    check_type_size (pthread_rwlock_t RWLOCK LANGUAGE CXX)
-  else ()
-    set (HAVE_PTHREAD 0)
-  endif ()
-  if (UNIX AND NOT HAVE_PTHREAD)
-    if (CMAKE_HAVE_PTHREAD_H)
-      set (what "library")
-    else ()
-      set (what ".h file")
-    endif ()
-    message (FATAL_ERROR "Could not find pthread${what}. Check the log file"
-                         "\n\t${CMAKE_BINARY_DIR}${CMAKE_FILES_DIRECTORY}/CMakeError.log"
-                         "\nor disable the build of the multi-threaded gflags library (BUILD_gflags_LIB=OFF).")
-  endif ()
-else ()
-  set (HAVE_PTHREAD 0)
+  find_package (Threads REQUIRED)
 endif ()
 
 # ----------------------------------------------------------------------------
-# source files - excluding root subdirectory and/or .in suffix
-set (PUBLIC_HDRS
-  "gflags.h"
-  "gflags_declare.h"
-  "gflags_completions.h"
-)
-
+# configure headers
+set (header_dir "${PROJECT_BINARY_DIR}/include/${GFLAGS_INCLUDE_DIR}")
+set (PUBLIC_HDRS)
 if (GFLAGS_NAMESPACE_SECONDARY)
   set (INCLUDE_GFLAGS_NS_H "// Import gflags library symbols into alternative/deprecated namespace(s)")
   foreach (ns IN LISTS GFLAGS_NAMESPACE_SECONDARY)
-    string (TOUPPER "${ns}" NS)
-    set (gflags_ns_h "${PROJECT_BINARY_DIR}/include/${GFLAGS_INCLUDE_DIR}/gflags_${ns}.h")
+    set (gflags_ns_h "${header_dir}/gflags_${ns}.h")
     configure_file ("${PROJECT_SOURCE_DIR}/src/gflags_ns.h.in" "${gflags_ns_h}" @ONLY)
     list (APPEND PUBLIC_HDRS "${gflags_ns_h}")
     set (INCLUDE_GFLAGS_NS_H "${INCLUDE_GFLAGS_NS_H}\n#include \"gflags_${ns}.h\"")
@@ -261,26 +234,6 @@ else ()
   set (INCLUDE_GFLAGS_NS_H)
 endif ()
 
-set (PRIVATE_HDRS
-  "defines.h"
-  "config.h"
-  "util.h"
-  "mutex.h"
-)
-
-set (GFLAGS_SRCS
-  "gflags.cc"
-  "gflags_reporting.cc"
-  "gflags_completions.cc"
-)
-
-# ----------------------------------------------------------------------------
-# configure source files
-# whenever we build a shared library (DLL on Windows), configure the public
-# headers of the API for use of this shared library rather than the optionally
-# also build statically linked library; users can override GFLAGS_DLL_DECL
-# in particular, this done by setting the INTERFACE_COMPILE_DEFINITIONS of
-# static libraries to include an empty definition for GFLAGS_DLL_DECL
 if (NOT DEFINED GFLAGS_IS_A_DLL)
   if (BUILD_SHARED_LIBS)
     set (GFLAGS_IS_A_DLL 1)
@@ -289,9 +242,15 @@ if (NOT DEFINED GFLAGS_IS_A_DLL)
   endif ()
 endif ()
 
-configure_headers (PUBLIC_HDRS  ${PUBLIC_HDRS})
-configure_sources (PRIVATE_HDRS ${PRIVATE_HDRS})
-configure_sources (GFLAGS_SRCS  ${GFLAGS_SRCS})
+foreach (header IN ITEMS gflags.h gflags_declare.h gflags_completions.h)
+  configure_file ("src/${header}.in" "${header_dir}/${header}" @ONLY)
+  list (APPEND PUBLIC_HDRS "${header_dir}/${header}")
+endforeach ()
+configure_file (src/defines.h.in "${header_dir}/defines.h" @ONLY)
+set (GFLAGS_SRCS
+  src/gflags.cc src/gflags_reporting.cc src/gflags_completions.cc
+  src/config.h src/util.h "${header_dir}/defines.h"
+)
 
 # ----------------------------------------------------------------------------
 # output directories
@@ -330,18 +289,19 @@ endif ()
 # ----------------------------------------------------------------------------
 # add library targets
 set (TARGETS)
+set (INSTALL_TARGETS)
 # static vs. shared
 foreach (TYPE IN ITEMS STATIC SHARED)
   if (BUILD_${TYPE}_LIBS)
     string (TOLOWER "${TYPE}" type)
     # whether or not targets are a DLL
-    if (OS_WINDOWS AND "^${TYPE}$" STREQUAL "^SHARED$")
+    if (OS_WINDOWS AND TYPE STREQUAL "SHARED")
       set (GFLAGS_IS_A_DLL 1)
     else ()
       set (GFLAGS_IS_A_DLL 0)
     endif ()
     # filename suffix for static libraries on Windows for MSVC toolchain only
-    if (OS_WINDOWS AND NOT MINGW AND "^${TYPE}$" STREQUAL "^STATIC$")
+    if (OS_WINDOWS AND NOT MINGW AND TYPE STREQUAL "STATIC")
       set (type_suffix "_${type}")
     else ()
       set (type_suffix "")
@@ -350,7 +310,7 @@ foreach (TYPE IN ITEMS STATIC SHARED)
     foreach (opts IN ITEMS "" _nothreads)
       if (BUILD_gflags${opts}_LIB)
         set (target_name "gflags${opts}_${type}")
-        add_library (${target_name} ${TYPE} ${GFLAGS_SRCS} ${PRIVATE_HDRS} ${PUBLIC_HDRS})
+        add_library (${target_name} ${TYPE} ${GFLAGS_SRCS} ${PUBLIC_HDRS})
         target_compile_features (${target_name} PUBLIC cxx_std_17)
         set_target_properties (${target_name} PROPERTIES
           OUTPUT_NAME "gflags${opts}${type_suffix}"
@@ -363,18 +323,21 @@ foreach (TYPE IN ITEMS STATIC SHARED)
         endif ()
         target_include_directories (${target_name}
           PUBLIC  "${include_dirs}"
-          PRIVATE "${PROJECT_SOURCE_DIR}/src;${PROJECT_BINARY_DIR}/include/${GFLAGS_INCLUDE_DIR}"
+          PRIVATE "${header_dir}"
         )
         target_compile_definitions (${target_name} PUBLIC GFLAGS_IS_A_DLL=${GFLAGS_IS_A_DLL})
         if (opts MATCHES "nothreads")
           target_compile_definitions (${target_name} PRIVATE NO_THREADS)
-        elseif (CMAKE_USE_PTHREADS_INIT)
-          target_link_libraries (${target_name} ${CMAKE_THREAD_LIBS_INIT})
+        else ()
+          target_link_libraries (${target_name} PRIVATE Threads::Threads)
         endif ()
         if (HAVE_SHLWAPI_H)
-          target_link_libraries (${target_name} shlwapi.lib)
+          target_link_libraries (${target_name} PRIVATE shlwapi)
         endif ()
         list (APPEND TARGETS ${target_name})
+        if (INSTALL_${TYPE}_LIBS)
+          list (APPEND INSTALL_TARGETS ${target_name})
+        endif ()
         # add convenience make target for build of both shared and static libraries
         if (NOT GFLAGS_IS_SUBPROJECT)
           if (NOT TARGET gflags${opts})
@@ -413,29 +376,12 @@ file (RELATIVE_PATH INSTALL_PREFIX_REL2CONFIG_DIR "${CMAKE_INSTALL_PREFIX}/${CON
 configure_file (cmake/config.cmake.in  "${PROJECT_BINARY_DIR}/${PACKAGE_NAME}-config-install.cmake" @ONLY)
 configure_file (cmake/version.cmake.in "${PROJECT_BINARY_DIR}/${PACKAGE_NAME}-config-version.cmake" @ONLY)
 
-if (BUILD_SHARED_LIBS AND INSTALL_SHARED_LIBS)
-  foreach (opts IN ITEMS "" _nothreads)
-    if (BUILD_gflags${opts}_LIB)
-      install (TARGETS gflags${opts}_shared
-               EXPORT ${EXPORT_NAME}
-               RUNTIME DESTINATION ${RUNTIME_INSTALL_DIR}
-               LIBRARY DESTINATION ${LIBRARY_INSTALL_DIR}
-               ARCHIVE DESTINATION ${LIBRARY_INSTALL_DIR}
-      )
-    endif ()
-  endforeach ()
-endif ()
-if (BUILD_STATIC_LIBS AND INSTALL_STATIC_LIBS)
-  foreach (opts IN ITEMS "" _nothreads)
-    if (BUILD_gflags${opts}_LIB)
-      install (TARGETS gflags${opts}_static
-               EXPORT ${EXPORT_NAME}
-               RUNTIME DESTINATION ${RUNTIME_INSTALL_DIR}
-               LIBRARY DESTINATION ${LIBRARY_INSTALL_DIR}
-               ARCHIVE DESTINATION ${LIBRARY_INSTALL_DIR}
-      )
-    endif ()
-  endforeach ()
+if (INSTALL_TARGETS)
+  install (TARGETS ${INSTALL_TARGETS}
+           EXPORT ${EXPORT_NAME}
+           RUNTIME DESTINATION ${RUNTIME_INSTALL_DIR}
+           LIBRARY DESTINATION ${LIBRARY_INSTALL_DIR}
+           ARCHIVE DESTINATION ${LIBRARY_INSTALL_DIR})
 endif ()
 
 if (INSTALL_HEADERS)
@@ -467,6 +413,15 @@ if (INSTALL_HEADERS)
     install (PROGRAMS src/gflags_completions.sh DESTINATION ${RUNTIME_INSTALL_DIR})
   endif ()
   if (PKGCONFIG_INSTALL_DIR)
+    set (pkgconfig_lib gflags_nothreads)
+    set (pkgconfig_private_libs)
+    if (BUILD_gflags_LIB)
+      set (pkgconfig_lib gflags)
+      set (pkgconfig_private_libs "${CMAKE_THREAD_LIBS_INIT}")
+    endif ()
+    if (HAVE_SHLWAPI_H)
+      string (APPEND pkgconfig_private_libs " -lshlwapi")
+    endif ()
     configure_file ("cmake/package.pc.in" "${PROJECT_BINARY_DIR}/${PACKAGE_NAME}.pc" @ONLY)
     install (FILES "${PROJECT_BINARY_DIR}/${PACKAGE_NAME}.pc" DESTINATION "${PKGCONFIG_INSTALL_DIR}")
   endif ()

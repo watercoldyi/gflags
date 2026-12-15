@@ -29,12 +29,20 @@ target_link_libraries(my_app PRIVATE gflags::gflags)
 
 将 `my_app` 替换为已有的可执行文件或库目标。作为子目录时，默认构建单线程静态库。
 
-## 使用已安装的库
-
-若要通过 `find_package` 使用同名目标，需先启用目标命名空间。
+如果多个线程需要动态读写参数，请在 `add_subdirectory` 前指定线程安全版本。
 
 ```cmake
-set(GFLAGS_USE_TARGET_NAMESPACE ON)
+set(GFLAGS_BUILD_gflags_LIB ON)
+set(GFLAGS_BUILD_gflags_nothreads_LIB OFF)
+```
+
+动态读写同一参数时，所有线程都应使用 `GetCommandLineOption` 和 `SetCommandLineOption`。直接访问 `FLAGS_xxx` 不会加锁，适合启动时解析、之后只读的参数。
+
+## 使用已安装的库
+
+默认安装后，`find_package` 也提供 `gflags::gflags` 目标。
+
+```cmake
 find_package(gflags CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE gflags::gflags)
 ```

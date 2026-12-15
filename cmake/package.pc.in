@@ -9,6 +9,6 @@ Version: @PACKAGE_VERSION@
 Description: @PACKAGE_DESCRIPTION@
 URL: @PACKAGE_URL@
 Requires:
-Libs: -L${libdir} -lgflags
-Libs.private: -lpthread 
+Libs: -L${libdir} -l@pkgconfig_lib@
+Libs.private: @pkgconfig_private_libs@
 Cflags: -I${includedir}

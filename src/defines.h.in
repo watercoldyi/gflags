@@ -15,11 +15,4 @@
 // Define if you have the <shlwapi.h> header file (Windows 2000/XP).
 #cmakedefine HAVE_SHLWAPI_H
 
-// Define if you have the <pthread.h> header file.
-#cmakedefine HAVE_PTHREAD
-
-// Define if your pthread library defines the type pthread_rwlock_t
-#cmakedefine HAVE_RWLOCK
-
-
 #endif // GFLAGS_DEFINES_H_

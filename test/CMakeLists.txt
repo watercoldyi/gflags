@@ -169,10 +169,8 @@ add_gflags_test(dashdash 0 "PASS" ""  gflags_unittest  -- --help)
 # And we should die if the flag value doesn't pass the validator
 add_gflags_test(always_fail 1 "ERROR: failed validation of new value 'true' for flag 'always_fail'" ""  gflags_unittest  --always_fail)
 
-# And if locking in validators fails
-# TODO(andreas): Worked on Windows 7 Release configuration, but causes
-#                debugger abort() intervention in case of Debug configuration.
-#add_gflags_test(deadlock_if_cant_lock 0 "PASS" ""  gflags_unittest  --deadlock_if_cant_lock)
+add_gflags_test(deadlock_if_cant_lock 0 "PASS" "" gflags_unittest --deadlock_if_cant_lock)
+set_tests_properties(deadlock_if_cant_lock PROPERTIES TIMEOUT 15)
 
 # ----------------------------------------------------------------------------
 # use gflags_declare.h

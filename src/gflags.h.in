@@ -78,6 +78,7 @@
 #ifndef GFLAGS_GFLAGS_H_
 #define GFLAGS_GFLAGS_H_
 
+#include <memory>
 #include <new>
 #include <string>
 #include <type_traits>
@@ -169,11 +170,7 @@ struct CommandLineFlagInfo {
   const void* flag_ptr;        // pointer to the flag's current value (i.e. FLAGS_foo)
 };
 
-// Using this inside of a validator is a recipe for a deadlock.
-// TODO(user) Fix locking when validators are running, to make it safe to
-// call validators during ParseAllFlags.
-// Also make sure then to uncomment the corresponding unit test in
-// gflags_unittest.sh
+// Validators may inspect the registry on the calling thread.
 extern GFLAGS_DLL_DECL void GetAllFlags(std::vector<CommandLineFlagInfo>* OUTPUT);
 // These two are actually defined in gflags_reporting.cc.
 extern GFLAGS_DLL_DECL void ShowUsageWithFlags(const char *argv0);  // what --help does
@@ -273,13 +270,14 @@ extern GFLAGS_DLL_DECL std::string SetCommandLineOptionWithMode(const char* name
 // lifetime, so concurrent _direct_ access to those flags
 // (i.e. FLAGS_foo instead of {Get,Set}CommandLineOption()) is unsafe.
 
-class GFLAGS_DLL_DECL FlagSaver {
+class FlagSaverImpl;
+class FlagSaver {
  public:
-  FlagSaver();
-  ~FlagSaver();
+  GFLAGS_DLL_DECL FlagSaver();
+  GFLAGS_DLL_DECL ~FlagSaver();
 
  private:
-  class FlagSaverImpl* impl_;   // we use pimpl here to keep API steady
+  std::unique_ptr<FlagSaverImpl> impl_;
 
   FlagSaver(const FlagSaver&) = delete;
   FlagSaver& operator=(const FlagSaver&) = delete;

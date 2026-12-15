@@ -100,7 +100,7 @@
 #  include <windows.h>
 #  include <shlwapi.h>
 #endif
-#include <cinttypes>
+#include <charconv>
 #include <cstdlib>
 #include <iterator>
 #include <cstdarg> // For va_list and related operations
@@ -109,21 +109,21 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <string_view>
 #include <string>
-#include <utility>     // for pair<>
+#include <utility>
 #include <vector>
 
 #ifdef _MSC_VER
 #  define strcasecmp _stricmp
-#  define strdup _strdup
 #elif !defined(OS_WINDOWS)
 #  include <strings.h>
 #endif
 
-#include "mutex.h"
 #include "util.h"
 
-using namespace MUTEX_NAMESPACE;
 
 
 // Special flags, type 1: the 'recursive' flags.  They set another flag's val.
@@ -141,9 +141,9 @@ GFLAGS_DEFINE_BUILTIN(string, undefok, "", "comma-separated list of flag names t
 namespace GFLAGS_NAMESPACE {
 
 using std::map;
-using std::pair;
 using std::sort;
 using std::string;
+using std::string_view;
 using std::vector;
 
 // This is used by the unittest to test error-exit code
@@ -210,9 +210,15 @@ class FlagValue {
     FV_MAX_INDEX = 6,
   };
 
-  template <typename FlagType>
-  FlagValue(FlagType* valbuf, bool transfer_ownership_of_value);
-  ~FlagValue();
+  // Registered flags borrow FLAGS_* storage. Temporary values own a typed copy.
+  template <typename T>
+  explicit FlagValue(T* storage)
+      : value_buffer_(storage, [](void*) {}), type_(FlagValueTraits<T>::kValueType) {}
+  template <typename T>
+  explicit FlagValue(std::unique_ptr<T> storage)
+      : value_buffer_(storage.release(), [](void* p) { delete static_cast<T*>(p); }),
+        type_(FlagValueTraits<T>::kValueType) {}
+  FlagValue(FlagValue&&) noexcept = default;
 
   bool ParseFrom(const char* spec);
   string ToString() const;
@@ -222,8 +228,6 @@ class FlagValue {
  private:
   friend class CommandLineFlag;  // for many things, including Validate()
   friend class GFLAGS_NAMESPACE::FlagSaverImpl;  // calls New()
-  friend class FlagRegistry;     // checks value_buffer_ for flags_by_ptr_ map
-  template <typename T> friend T GetFromEnv(const char*, T);
   friend bool TryParseLocked(const CommandLineFlag*, FlagValue*,
                              const char*, string*);  // for New(), CopyFrom()
 
@@ -232,7 +236,7 @@ class FlagValue {
 
   const char* TypeName() const;
   bool Equal(const FlagValue& x) const;
-  FlagValue* New() const;   // creates a new one with default value
+  FlagValue New() const;   // creates a new one with default value
   void CopyFrom(const FlagValue& x);
 
   // Calls the given validate-fn on value_buffer_, and returns
@@ -241,9 +245,8 @@ class FlagValue {
   // (*validate_fn)(bool) for a bool flag).
   bool Validate(const char* flagname, ValidateFnProto validate_fn_proto) const;
 
-  void* const value_buffer_;          // points to the buffer holding our data
-  const ValueType type_;                   // how to interpret value_
-  const bool owns_value_;             // whether to free value on destruct
+  std::unique_ptr<void, void (*)(void*)> value_buffer_;
+  const ValueType type_;
 
   FlagValue(const FlagValue&) = delete;
   FlagValue& operator=(const FlagValue&) = delete;
@@ -269,33 +272,33 @@ DEFINE_FLAG_TRAITS(std::string, FV_STRING);
 #undef DEFINE_FLAG_TRAITS
 
 
-// This could be a templated method of FlagValue, but doing so adds to the
-// size of the .o.  Since there's no type-safety here anyway, macro is ok.
-#define VALUE_AS(type)  *reinterpret_cast<type*>(value_buffer_)
-#define OTHER_VALUE_AS(fv, type)  *reinterpret_cast<type*>(fv.value_buffer_)
+#define VALUE_AS(type)  *static_cast<type*>(value_buffer_.get())
+#define OTHER_VALUE_AS(fv, type)  *static_cast<type*>(fv.value_buffer_.get())
 #define SET_VALUE_AS(type, value)  VALUE_AS(type) = (value)
 
-template <typename FlagType>
-FlagValue::FlagValue(FlagType* valbuf,
-                     bool transfer_ownership_of_value)
-    : value_buffer_(valbuf),
-      type_(FlagValueTraits<FlagType>::kValueType),
-      owns_value_(transfer_ownership_of_value) {
-}
+template <typename T>
+bool ParseInteger(string_view text, T& result) {
+  // Only a leading 0x changes the base. A leading zero alone is decimal.
+  const bool hex = text.substr(0, 2) == "0x" || text.substr(0, 2) == "0X";
+  if (hex) {
+    text.remove_prefix(2);
+  } else {
+    const auto start = text.find_first_not_of(" \t\n\r\f\v");
+    if (start == string_view::npos) return false;
+    text.remove_prefix(start);
+    if (text.front() == '+') {
+      text.remove_prefix(1);
+      if (!text.empty() && text.front() == '-') return false;
+    }
+  }
+  if (text.empty() || (hex && text.front() == '-')) return false;
 
-FlagValue::~FlagValue() {
-  if (!owns_value_) {
-    return;
-  }
-  switch (type_) {
-    case FV_BOOL: delete reinterpret_cast<bool*>(value_buffer_); break;
-    case FV_INT32: delete reinterpret_cast<int32*>(value_buffer_); break;
-    case FV_UINT32: delete reinterpret_cast<uint32*>(value_buffer_); break;
-    case FV_INT64: delete reinterpret_cast<int64*>(value_buffer_); break;
-    case FV_UINT64: delete reinterpret_cast<uint64*>(value_buffer_); break;
-    case FV_DOUBLE: delete reinterpret_cast<double*>(value_buffer_); break;
-    case FV_STRING: delete reinterpret_cast<string*>(value_buffer_); break;
-  }
+  T parsed;
+  const char* end = text.data() + text.size();
+  const auto [ptr, error] = std::from_chars(text.data(), end, parsed, hex ? 16 : 10);
+  if (error != std::errc{} || ptr != end) return false;
+  result = parsed;
+  return true;
 }
 
 bool FlagValue::ParseFrom(const char* value) {
@@ -319,51 +322,15 @@ bool FlagValue::ParseFrom(const char* value) {
     return true;
   }
 
-  // OK, it's likely to be numeric, and we'll be using a strtoXXX method.
-  if (value[0] == '\0')   // empty-string is only allowed for string type.
-    return false;
-  char* end;
-  // Leading 0x puts us in base 16.  But leading 0 does not put us in base 8!
-  // It caused too many bugs when we had that behavior.
-  int base = 10;    // by default
-  if (value[0] == '0' && (value[1] == 'x' || value[1] == 'X'))
-    base = 16;
-  errno = 0;
-
   switch (type_) {
-    case FV_INT32: {
-      const int64 r = std::strtoll(value, &end, base);
-      if (errno || end != value + strlen(value))  return false;  // bad parse
-      if (static_cast<int32>(r) != r)  // worked, but number out of range
-        return false;
-      SET_VALUE_AS(int32, static_cast<int32>(r));
-      return true;
-    }
-    case FV_UINT32: {
-      while (*value == ' ') value++;
-      if (*value == '-') return false;  // negative number
-      const uint64 r = std::strtoull(value, &end, base);
-      if (errno || end != value + strlen(value))  return false;  // bad parse
-        if (static_cast<uint32>(r) != r)  // worked, but number out of range
-        return false;
-      SET_VALUE_AS(uint32, static_cast<uint32>(r));
-      return true;
-    }
-    case FV_INT64: {
-      const int64 r = std::strtoll(value, &end, base);
-      if (errno || end != value + strlen(value))  return false;  // bad parse
-      SET_VALUE_AS(int64, r);
-      return true;
-    }
-    case FV_UINT64: {
-      while (*value == ' ') value++;
-      if (*value == '-') return false;  // negative number
-      const uint64 r = std::strtoull(value, &end, base);
-      if (errno || end != value + strlen(value))  return false;  // bad parse
-      SET_VALUE_AS(uint64, r);
-      return true;
-    }
+    case FV_INT32:  return ParseInteger(value, VALUE_AS(int32));
+    case FV_UINT32: return ParseInteger(value, VALUE_AS(uint32));
+    case FV_INT64:  return ParseInteger(value, VALUE_AS(int64));
+    case FV_UINT64: return ParseInteger(value, VALUE_AS(uint64));
     case FV_DOUBLE: {
+      if (!*value) return false;
+      char* end;
+      errno = 0;
       const double r = strtod(value, &end);
       if (errno || end != value + strlen(value))  return false;  // bad parse
       SET_VALUE_AS(double, r);
@@ -377,25 +344,17 @@ bool FlagValue::ParseFrom(const char* value) {
 }
 
 string FlagValue::ToString() const {
-  char intbuf[64];    // enough to hold even the biggest number
   switch (type_) {
-    case FV_BOOL:
-      return VALUE_AS(bool) ? "true" : "false";
-    case FV_INT32:
-      snprintf(intbuf, sizeof(intbuf), "%" PRId32, VALUE_AS(int32));
-      return intbuf;
-    case FV_UINT32:
-      snprintf(intbuf, sizeof(intbuf), "%" PRIu32, VALUE_AS(uint32));
-      return intbuf;
-    case FV_INT64:
-      snprintf(intbuf, sizeof(intbuf), "%" PRId64, VALUE_AS(int64));
-      return intbuf;
-    case FV_UINT64:
-      snprintf(intbuf, sizeof(intbuf), "%" PRIu64, VALUE_AS(uint64));
-      return intbuf;
-    case FV_DOUBLE:
-      snprintf(intbuf, sizeof(intbuf), "%.17g", VALUE_AS(double));
-      return intbuf;
+    case FV_BOOL:   return VALUE_AS(bool) ? "true" : "false";
+    case FV_INT32:  return std::to_string(VALUE_AS(int32));
+    case FV_UINT32: return std::to_string(VALUE_AS(uint32));
+    case FV_INT64:  return std::to_string(VALUE_AS(int64));
+    case FV_UINT64: return std::to_string(VALUE_AS(uint64));
+    case FV_DOUBLE: {
+      char buffer[64];
+      std::snprintf(buffer, sizeof(buffer), "%.17g", VALUE_AS(double));
+      return buffer;
+    }
     case FV_STRING:
       return VALUE_AS(string);
     default:
@@ -466,16 +425,16 @@ bool FlagValue::Equal(const FlagValue& x) const {
   }
 }
 
-FlagValue* FlagValue::New() const {
+FlagValue FlagValue::New() const {
   switch (type_) {
-    case FV_BOOL:   return new FlagValue(new bool(false), true);
-    case FV_INT32:  return new FlagValue(new int32(0), true);
-    case FV_UINT32: return new FlagValue(new uint32(0), true);
-    case FV_INT64:  return new FlagValue(new int64(0), true);
-    case FV_UINT64: return new FlagValue(new uint64(0), true);
-    case FV_DOUBLE: return new FlagValue(new double(0.0), true);
-    case FV_STRING: return new FlagValue(new string, true);
-    default: assert(false); return nullptr;  // unknown type
+    case FV_BOOL:   return FlagValue(std::make_unique<bool>());
+    case FV_INT32:  return FlagValue(std::make_unique<int32>());
+    case FV_UINT32: return FlagValue(std::make_unique<uint32>());
+    case FV_INT64:  return FlagValue(std::make_unique<int64>());
+    case FV_UINT64: return FlagValue(std::make_unique<uint64>());
+    case FV_DOUBLE: return FlagValue(std::make_unique<double>());
+    case FV_STRING: return FlagValue(std::make_unique<string>());
+    default: std::abort();  // unknown type
   }
 }
 
@@ -506,27 +465,25 @@ void FlagValue::CopyFrom(const FlagValue& x) {
 
 class CommandLineFlag {
  public:
-  // Note: we take over memory-ownership of current_val and default_val.
   CommandLineFlag(const char* name, const char* help, const char* filename,
-                  FlagValue* current_val, FlagValue* default_val);
-  ~CommandLineFlag();
+                  FlagValue current_val, FlagValue default_val);
 
   const char* name() const { return name_; }
   const char* help() const { return help_; }
   const char* filename() const { return file_; }
-  string current_value() const { return current_->ToString(); }
-  string default_value() const { return defvalue_->ToString(); }
-  const char* type_name() const { return defvalue_->TypeName(); }
+  string current_value() const { return current_.ToString(); }
+  string default_value() const { return defvalue_.ToString(); }
+  const char* type_name() const { return defvalue_.TypeName(); }
   ValidateFnProto validate_function() const { return validate_fn_proto_; }
-  const void* flag_ptr() const { return current_->value_buffer_; }
+  const void* flag_ptr() const { return current_.value_buffer_.get(); }
 
-  FlagValue::ValueType Type() const { return defvalue_->Type(); }
+  FlagValue::ValueType Type() const { return defvalue_.Type(); }
 
   void FillCommandLineFlagInfo(struct CommandLineFlagInfo* result);
 
   // Call the validator if one is registered.
   bool Validate(const FlagValue& value) const;
-  bool ValidateCurrent() const { return Validate(*current_); }
+  bool ValidateCurrent() const { return Validate(current_); }
   bool Modified() const { return modified_; }
   bool IsBuiltin() const { return builtin_; }
   void MarkAsBuiltin() { builtin_ = true; }
@@ -548,11 +505,11 @@ class CommandLineFlag {
   const char* const file_;     // Which file did this come from?
   bool modified_;              // Set after default assignment?
   bool builtin_;
-  FlagValue* defvalue_;        // Default value for flag
-  FlagValue* current_;         // Current value for flag
+  FlagValue defvalue_;
+  FlagValue current_;
   // This is a casted, 'generic' version of validate_fn, which actually
   // takes a flag-value as an arg (void (*validate_fn)(bool), say).
-  // When we pass this to current_->Validate(), it will cast it back to
+  // When we pass this to current_.Validate(), it will cast it back to
   // the proper type.  This may be nullptr to mean we have no validate_fn.
   ValidateFnProto validate_fn_proto_;
 
@@ -562,15 +519,10 @@ class CommandLineFlag {
 
 CommandLineFlag::CommandLineFlag(const char* name, const char* help,
                                  const char* filename,
-                                 FlagValue* current_val, FlagValue* default_val)
-    : name_(name), help_(help), file_(filename), modified_(false), builtin_(false),
-      defvalue_(default_val), current_(current_val), validate_fn_proto_(nullptr) {
-}
-
-CommandLineFlag::~CommandLineFlag() {
-  delete current_;
-  delete defvalue_;
-}
+                                 FlagValue current_val, FlagValue default_val)
+    : name_(name), help_(help ? help : ""), file_(filename),
+      modified_(false), builtin_(false), defvalue_(std::move(default_val)),
+      current_(std::move(current_val)), validate_fn_proto_(nullptr) {}
 
 void CommandLineFlag::FillCommandLineFlagInfo(
     CommandLineFlagInfo* result) {
@@ -589,7 +541,7 @@ void CommandLineFlag::FillCommandLineFlagInfo(
 void CommandLineFlag::UpdateModifiedBit() {
   // Update the "modified" bit in case somebody bypassed the
   // Flags API and wrote directly through the FLAGS_name variable.
-  if (!modified_ && !current_->Equal(*defvalue_)) {
+  if (!modified_ && !current_.Equal(defvalue_)) {
     modified_ = true;
   }
 }
@@ -597,8 +549,8 @@ void CommandLineFlag::UpdateModifiedBit() {
 void CommandLineFlag::CopyFrom(const CommandLineFlag& src) {
   // Note we only copy the non-const members; others are fixed at construct time
   if (modified_ != src.modified_) modified_ = src.modified_;
-  if (!current_->Equal(*src.current_)) current_->CopyFrom(*src.current_);
-  if (!defvalue_->Equal(*src.defvalue_)) defvalue_->CopyFrom(*src.defvalue_);
+  if (!current_.Equal(src.current_)) current_.CopyFrom(src.current_);
+  if (!defvalue_.Equal(src.defvalue_)) defvalue_.CopyFrom(src.defvalue_);
   if (validate_fn_proto_ != src.validate_fn_proto_)
     validate_fn_proto_ = src.validate_fn_proto_;
 }
@@ -622,25 +574,19 @@ bool CommandLineFlag::Validate(const FlagValue& value) const {
 //    the function will acquire it itself if needed.
 // --------------------------------------------------------------------
 
-struct StringCmp {  // Used by the FlagRegistry map class to compare char*'s
-  bool operator() (const char* s1, const char* s2) const {
-    return (strcmp(s1, s2) < 0);
-  }
+#ifdef NO_THREADS
+struct RegistryMutex {
+  void lock() noexcept {}
+  void unlock() noexcept {}
 };
-
+#else
+// Validators may read other flags while the registry is already locked.
+using RegistryMutex = std::recursive_mutex;
+#endif
 
 class FlagRegistry {
  public:
-  FlagRegistry() {
-  }
-  ~FlagRegistry() {
-    // Not using STLDeleteElements as that resides in util and this
-    // class is base.
-    for (FlagMap::iterator p = flags_.begin(), e = flags_.end(); p != e; ++p) {
-      CommandLineFlag* flag = p->second;
-      delete flag;
-    }
-  }
+  FlagRegistry() = default;
 
   static void DeleteGlobalRegistry() {
     delete global_registry_;
@@ -648,17 +594,15 @@ class FlagRegistry {
   }
 
   // Store a flag in this registry.  Takes ownership of the given pointer.
-  void RegisterFlag(CommandLineFlag* flag);
+  void RegisterFlag(std::unique_ptr<CommandLineFlag> flag);
   void GetFlags(vector<CommandLineFlagInfo>* output, bool include_builtin);
 
-  void Lock() { lock_.Lock(); }
-  void Unlock() { lock_.Unlock(); }
+  RegistryMutex& mutex() { return mutex_; }
 
   // Returns the flag object for the specified name, or nullptr if not found.
   CommandLineFlag* FindFlagLocked(const char* name);
 
   // Returns the flag object whose current-value is stored at flag_ptr.
-  // That is, for whom current_->value_buffer_ == flag_ptr
   CommandLineFlag* FindFlagViaPtrLocked(const void* flag_ptr);
 
   // A fancier form of FindFlag that works correctly if name is of the
@@ -683,43 +627,25 @@ class FlagRegistry {
   friend class GFLAGS_NAMESPACE::FlagSaverImpl;  // reads all the flags in order to copy them
   friend class CommandLineFlagParser;    // for ValidateUnmodifiedFlags
 
-  // The map from name to flag, for FindFlagLocked().
-  typedef map<const char*, CommandLineFlag*, StringCmp> FlagMap;
-  typedef FlagMap::iterator FlagIterator;
-  typedef FlagMap::const_iterator FlagConstIterator;
-  FlagMap flags_;
-
-  // The map from current-value pointer to flag, fo FindFlagViaPtrLocked().
-  typedef map<const void*, CommandLineFlag*> FlagPtrMap;
-  FlagPtrMap flags_by_ptr_;
-
-  static FlagRegistry* global_registry_;   // a singleton registry
-
-  Mutex lock_;
+  // Flag names refer to the same static strings as CommandLineFlag::name().
+  map<string_view, std::unique_ptr<CommandLineFlag>> flags_;
+  map<const void*, CommandLineFlag*> flags_by_ptr_;
+  static FlagRegistry* global_registry_;
+  RegistryMutex mutex_;
 
   FlagRegistry(const FlagRegistry&) = delete;
   FlagRegistry& operator=(const FlagRegistry&) = delete;
 };
 
-class FlagRegistryLock {
- public:
-  explicit FlagRegistryLock(FlagRegistry* fr) : fr_(fr) { fr_->Lock(); }
-  ~FlagRegistryLock() { fr_->Unlock(); }
- private:
-  FlagRegistry *const fr_;
-};
-
-
-void FlagRegistry::RegisterFlag(CommandLineFlag* flag) {
-  Lock();
-  pair<FlagIterator, bool> ins =
-    flags_.insert(pair<const char*, CommandLineFlag*>(flag->name(), flag));
-  if (ins.second == false) {   // means the name was already in the map
-    if (strcmp(ins.first->second->filename(), flag->filename()) != 0) {
+void FlagRegistry::RegisterFlag(std::unique_ptr<CommandLineFlag> flag) {
+  std::lock_guard lock(mutex_);
+  const auto [it, inserted] = flags_.try_emplace(flag->name(), std::move(flag));
+  if (!inserted) {
+    if (strcmp(it->second->filename(), flag->filename()) != 0) {
       ReportError(DIE, "ERROR: flag '%s' was defined more than once "
                   "(in files '%s' and '%s').\n",
                   flag->name(),
-                  ins.first->second->filename(),
+                  it->second->filename(),
                   flag->filename());
     } else {
       ReportError(DIE, "ERROR: something wrong with flag '%s' in file '%s'.  "
@@ -728,33 +654,24 @@ void FlagRegistry::RegisterFlag(CommandLineFlag* flag) {
                   flag->name(),
                   flag->filename(), flag->filename());
     }
+    return;
   }
-  // Also add to the flags_by_ptr_ map.
-  flags_by_ptr_[flag->current_->value_buffer_] = flag;
-  Unlock();
+  flags_by_ptr_[it->second->flag_ptr()] = it->second.get();
 }
 
 CommandLineFlag* FlagRegistry::FindFlagLocked(const char* name) {
-  FlagConstIterator i = flags_.find(name);
-  if (i == flags_.end()) {
-    // If the name has dashes in it, try again after replacing with
-    // underscores.
-    if (strchr(name, '-') == nullptr) return nullptr;
-    string name_rep = name;
-    std::replace(name_rep.begin(), name_rep.end(), '-', '_');
-    return FindFlagLocked(name_rep.c_str());
-  } else {
-    return i->second;
+  auto it = flags_.find(name);
+  if (it == flags_.end() && strchr(name, '-')) {
+    string normalized(name);
+    std::replace(normalized.begin(), normalized.end(), '-', '_');
+    it = flags_.find(normalized);
   }
+  return it == flags_.end() ? nullptr : it->second.get();
 }
 
 CommandLineFlag* FlagRegistry::FindFlagViaPtrLocked(const void* flag_ptr) {
-  FlagPtrMap::const_iterator i = flags_by_ptr_.find(flag_ptr);
-  if (i == flags_by_ptr_.end()) {
-    return nullptr;
-  } else {
-    return i->second;
-  }
+  const auto it = flags_by_ptr_.find(flag_ptr);
+  return it == flags_by_ptr_.end() ? nullptr : it->second;
 }
 
 CommandLineFlag* FlagRegistry::SplitArgumentLocked(const char* arg,
@@ -817,33 +734,29 @@ CommandLineFlag* FlagRegistry::SplitArgumentLocked(const char* arg,
 
 bool TryParseLocked(const CommandLineFlag* flag, FlagValue* flag_value,
                     const char* value, string* msg) {
-  // Use tenative_value, not flag_value, until we know value is valid.
-  FlagValue* tentative_value = flag_value->New();
-  if (!tentative_value->ParseFrom(value)) {
+  auto tentative_value = flag_value->New();
+  if (!tentative_value.ParseFrom(value)) {
     if (msg) {
       StringAppendF(msg,
                     "%sillegal value '%s' specified for %s flag '%s'\n",
                     kError, value,
                     flag->type_name(), flag->name());
     }
-    delete tentative_value;
     return false;
-  } else if (!flag->Validate(*tentative_value)) {
+  } else if (!flag->Validate(tentative_value)) {
     if (msg) {
       StringAppendF(msg,
           "%sfailed validation of new value '%s' for flag '%s'\n",
-          kError, tentative_value->ToString().c_str(),
+          kError, tentative_value.ToString().c_str(),
           flag->name());
     }
-    delete tentative_value;
     return false;
   } else {
-    flag_value->CopyFrom(*tentative_value);
+    flag_value->CopyFrom(tentative_value);
     if (msg) {
       StringAppendF(msg, "%s set to %s\n",
                     flag->name(), flag_value->ToString().c_str());
     }
-    delete tentative_value;
     return true;
   }
 }
@@ -856,7 +769,7 @@ bool FlagRegistry::SetFlagLocked(CommandLineFlag* flag,
   switch (set_mode) {
     case SET_FLAGS_VALUE: {
       // set or modify the flag's value
-      if (!TryParseLocked(flag, flag->current_, value, msg))
+      if (!TryParseLocked(flag, &flag->current_, value, msg))
         return false;
       flag->modified_ = true;
       break;
@@ -864,7 +777,7 @@ bool FlagRegistry::SetFlagLocked(CommandLineFlag* flag,
     case SET_FLAG_IF_DEFAULT: {
       // set the flag's value, but only if it hasn't been set by someone else
       if (!flag->modified_) {
-        if (!TryParseLocked(flag, flag->current_, value, msg))
+        if (!TryParseLocked(flag, &flag->current_, value, msg))
           return false;
         flag->modified_ = true;
       } else {
@@ -875,11 +788,11 @@ bool FlagRegistry::SetFlagLocked(CommandLineFlag* flag,
     }
     case SET_FLAGS_DEFAULT: {
       // modify the flag's default-value
-      if (!TryParseLocked(flag, flag->defvalue_, value, msg))
+      if (!TryParseLocked(flag, &flag->defvalue_, value, msg))
         return false;
       if (!flag->modified_) {
         // Need to set both defvalue *and* current, in this case
-        TryParseLocked(flag, flag->current_, value, nullptr);
+        TryParseLocked(flag, &flag->current_, value, nullptr);
       }
       break;
     }
@@ -897,8 +810,8 @@ bool FlagRegistry::SetFlagLocked(CommandLineFlag* flag,
 FlagRegistry* FlagRegistry::global_registry_ = nullptr;
 
 FlagRegistry* FlagRegistry::GlobalRegistry() {
-  static Mutex lock(Mutex::LINKER_INITIALIZED);
-  MutexLock acquire_lock(&lock);
+  static RegistryMutex init_mutex;
+  std::lock_guard lock(init_mutex);
   if (!global_registry_) {
     global_registry_ = new FlagRegistry;
   }
@@ -950,7 +863,7 @@ class CommandLineFlagParser {
   // processing for --flagfile and --fromenv.  Returns the new value
   // if everything went ok, or empty-string if not.  (Actually, the
   // return-string could hold many flag/value pairs due to --flagfile.)
-  // NB: Must have called registry_->Lock() before calling this function.
+  // The caller must hold the registry mutex.
   string ProcessSingleOptionLocked(CommandLineFlag* flag,
                                    const char* value,
                                    FlagSettingMode set_mode);
@@ -960,7 +873,7 @@ class CommandLineFlagParser {
   // Returns the new value if everything went ok, or empty-string if
   // not.  (Actually, the return-string could hold many flag/value
   // pairs due to --flagfile.)
-  // NB: Must have called registry_->Lock() before calling this function.
+  // The caller must hold the registry mutex.
   string ProcessOptionsFromStringLocked(const string& contentdata,
                                         FlagSettingMode set_mode);
 
@@ -982,52 +895,52 @@ class CommandLineFlagParser {
 
 
 // Parse a list of (comma-separated) flags.
-static void ParseFlagList(const char* value, vector<string>* flags) {
-  for (const char *p = value; p && *p; value = p) {
-    p = strchr(value, ',');
-    size_t len;
-    if (p) {
-      len = p - value;
-      p++;
-    } else {
-      len = strlen(value);
-    }
-
-    if (len == 0)
+static void ParseFlagList(string_view value, vector<string>* flags) {
+  while (!value.empty()) {
+    const auto comma = value.find(',');
+    const auto name = value.substr(0, comma);
+    if (name.empty()) {
       ReportError(DIE, "ERROR: empty flaglist entry\n");
-    if (value[0] == '-')
-      ReportError(DIE, "ERROR: flag \"%*s\" begins with '-'\n", len, value);
-
-    flags->push_back(string(value, len));
+      return;
+    }
+    if (name.front() == '-') {
+      ReportError(DIE, "ERROR: flag \"%s\" begins with '-'\n", string(name).c_str());
+      return;
+    }
+    // Recursive options may overwrite the source flag during processing.
+    flags->emplace_back(name);
+    if (comma == string_view::npos) break;
+    value.remove_prefix(comma + 1);
   }
 }
 
-// Snarf an entire file into a C++ string.  This is just so that we
-// can do all the I/O in one place and not worry about it everywhere.
-// Plus, it's convenient to have the whole file contents at hand.
-// Adds a newline at the end of the file.
-#define PFATAL(s)  do { perror(s); gflags_exitfunc(1); } while (0)
+using FileHandle = std::unique_ptr<FILE, decltype(&std::fclose)>;
 
 static string ReadFileIntoString(const char* filename) {
-  const int kBufSize = 8092;
-  char buffer[kBufSize];
-  string s;
-  FILE* fp;
-  if ((errno = SafeFOpen(&fp, filename, "r")) != 0) PFATAL(filename);
-  size_t n;
-  while ( (n=fread(buffer, 1, kBufSize, fp)) > 0 ) {
-    if (ferror(fp))  PFATAL(filename);
-    s.append(buffer, n);
+  FILE* fp = nullptr;
+  if ((errno = SafeFOpen(&fp, filename, "r")) != 0) {
+    perror(filename);
+    gflags_exitfunc(1);
+    return {};
   }
-  fclose(fp);
-  return s;
+  FileHandle file(fp, std::fclose);
+  char buffer[8192];
+  string contents;
+  while (const auto n = std::fread(buffer, 1, sizeof(buffer), file.get()))
+    contents.append(buffer, n);
+  if (std::ferror(file.get())) {
+    perror(filename);
+    gflags_exitfunc(1);
+    return {};
+  }
+  return contents;
 }
 
 uint32 CommandLineFlagParser::ParseNewCommandLineFlags(int* argc, char*** argv,
                                                        bool remove_flags) {
   int first_nonopt = *argc;        // for non-options moved to the end
 
-  registry_->Lock();
+  std::lock_guard lock(registry_->mutex());
   for (int i = 1; i < first_nonopt; i++) {
     char* arg = (*argv)[i];
 
@@ -1102,7 +1015,6 @@ uint32 CommandLineFlagParser::ParseNewCommandLineFlags(int* argc, char*** argv,
     // TODO(csilvers): only set a flag if we hadn't set it before here
     ProcessSingleOptionLocked(flag, value, SET_FLAGS_VALUE);
   }
-  registry_->Unlock();
 
   if (remove_flags) {   // Fix up argc and argv by removing command line flags
     (*argv)[first_nonopt-1] = (*argv)[0];
@@ -1121,7 +1033,7 @@ string CommandLineFlagParser::ProcessFlagfileLocked(const string& flagval,
 
   string msg;
   vector<string> filename_list;
-  ParseFlagList(flagval.c_str(), &filename_list);  // take a list of filenames
+  ParseFlagList(flagval, &filename_list);  // take a list of filenames
   for (size_t i = 0; i < filename_list.size(); ++i) {
     const char* file = filename_list[i].c_str();
     msg += ProcessOptionsFromStringLocked(ReadFileIntoString(file), set_mode);
@@ -1137,7 +1049,7 @@ string CommandLineFlagParser::ProcessFromenvLocked(const string& flagval,
 
   string msg;
   vector<string> flaglist;
-  ParseFlagList(flagval.c_str(), &flaglist);
+  ParseFlagList(flagval, &flaglist);
 
   for (size_t i = 0; i < flaglist.size(); ++i) {
     const char* flagname = flaglist[i].c_str();
@@ -1200,9 +1112,9 @@ string CommandLineFlagParser::ProcessSingleOptionLocked(
 }
 
 void CommandLineFlagParser::ValidateUnmodifiedFlags() {
-  FlagRegistryLock frl(registry_);
+  std::lock_guard lock(registry_->mutex());
   for (const auto& entry : registry_->flags_) {
-    const CommandLineFlag* flag = entry.second;
+    const CommandLineFlag* flag = entry.second.get();
     if (flag->Modified() || flag->ValidateCurrent()) continue;
 
     string& error = error_flags_[flag->name()];
@@ -1218,7 +1130,7 @@ bool CommandLineFlagParser::ReportErrors() {
   // But we ignore undefined-names if ok'ed by --undef_ok
   if (!FLAGS_undefok.empty()) {
     vector<string> flaglist;
-    ParseFlagList(FLAGS_undefok.c_str(), &flaglist);
+    ParseFlagList(FLAGS_undefok, &flaglist);
     for (size_t i = 0; i < flaglist.size(); ++i) {
       // We also deal with --no<flag>, in case the flagname was boolean
       const string no_version = string("no") + flaglist[i];
@@ -1353,12 +1265,13 @@ template<typename T>
 T GetFromEnv(const char *varname, T dflt) {
   std::string valstr;
   if (SafeGetEnv(varname, valstr)) {
-    FlagValue ifv(new T, true);
+    T parsed{};
+    FlagValue ifv(&parsed);
     if (!ifv.ParseFrom(valstr.c_str())) {
       ReportError(DIE, "ERROR: error parsing env variable '%s' with value '%s'\n",
                   varname, valstr.c_str());
     }
-    return OTHER_VALUE_AS(ifv, T);
+    return parsed;
   } else return dflt;
 }
 
@@ -1368,9 +1281,8 @@ bool AddFlagValidator(const void* flag_ptr, ValidateFnProto validate_fn_proto) {
   // our own thread, but we need to loook at the registry anyway, so
   // we just steal that one.
   FlagRegistry* const registry = FlagRegistry::GlobalRegistry();
-  FlagRegistryLock frl(registry);
+  std::lock_guard lock(registry->mutex());
   // First, find the flag whose current-flag storage is 'flag'.
-  // This is the CommandLineFlag whose current_->value_buffer_ == flag
   CommandLineFlag* flag = registry->FindFlagViaPtrLocked(flag_ptr);
   if (!flag) {
     LOG(WARNING) << "Ignoring RegisterValidateFunction() for flag pointer "
@@ -1395,29 +1307,8 @@ bool AddFlagValidator(const void* flag_ptr, ValidateFnProto validate_fn_proto) {
 
 // --------------------------------------------------------------------
 // FlagRegisterer
-//    This class exists merely to have a global constructor (the
-//    kind that runs before main(), that goes an initializes each
-//    flag that's been declared.  Note that it's very important we
-//    don't have a destructor that deletes flag_, because that would
-//    cause us to delete current_storage/defvalue_storage as well,
-//    which can cause a crash if anything tries to access the flag
-//    values in a global destructor.
+//    The registry owns the wrappers, while DEFINE_* owns the flag storage.
 // --------------------------------------------------------------------
-
-namespace {
-void RegisterCommandLineFlag(const char* name,
-                             const char* help,
-                             const char* filename,
-                             FlagValue* current,
-                             FlagValue* defvalue) {
-  if (help == nullptr)
-    help = "";
-  // Importantly, flag_ will never be deleted, so storage is always good.
-  CommandLineFlag* flag =
-      new CommandLineFlag(name, help, filename, current, defvalue);
-  FlagRegistry::GlobalRegistry()->RegisterFlag(flag);  // default registry
-}
-}
 
 template <typename FlagType>
 FlagRegisterer::FlagRegisterer(const char* name,
@@ -1425,9 +1316,8 @@ FlagRegisterer::FlagRegisterer(const char* name,
                                const char* filename,
                                FlagType* current_storage,
                                FlagType* defvalue_storage) {
-  FlagValue* const current = new FlagValue(current_storage, false);
-  FlagValue* const defvalue = new FlagValue(defvalue_storage, false);
-  RegisterCommandLineFlag(name, help, filename, current, defvalue);
+  FlagRegistry::GlobalRegistry()->RegisterFlag(std::make_unique<CommandLineFlag>(
+      name, help, filename, FlagValue(current_storage), FlagValue(defvalue_storage)));
 }
 
 // Force compiler to generate code for the given template specialization.
@@ -1467,7 +1357,7 @@ struct FilenameFlagnameCmp {
 
 bool MarkFlagAsBuiltin(const void* flag_ptr) {
   FlagRegistry* const registry = FlagRegistry::GlobalRegistry();
-  FlagRegistryLock lock(registry);
+  std::lock_guard lock(registry->mutex());
   CommandLineFlag* flag = registry->FindFlagViaPtrLocked(flag_ptr);
   assert(flag != nullptr);
   flag->MarkAsBuiltin();
@@ -1475,12 +1365,11 @@ bool MarkFlagAsBuiltin(const void* flag_ptr) {
 }
 
 void FlagRegistry::GetFlags(vector<CommandLineFlagInfo>* output, bool include_builtin) {
-  FlagRegistryLock lock(this);
-  for (FlagConstIterator i = flags_.begin(); i != flags_.end(); ++i) {
-    if (!include_builtin && i->second->IsBuiltin()) continue;
-    CommandLineFlagInfo fi;
-    i->second->FillCommandLineFlagInfo(&fi);
-    output->push_back(fi);
+  std::lock_guard lock(mutex_);
+  for (const auto& entry : flags_) {
+    const auto& flag = entry.second;
+    if (!include_builtin && flag->IsBuiltin()) continue;
+    flag->FillCommandLineFlagInfo(&output->emplace_back());
   }
 }
 
@@ -1609,7 +1498,7 @@ bool GetCommandLineOption(const char* name, string* value) {
   assert(value);
 
   FlagRegistry* const registry = FlagRegistry::GlobalRegistry();
-  FlagRegistryLock frl(registry);
+  std::lock_guard lock(registry->mutex());
   CommandLineFlag* flag = registry->FindFlagLocked(name);
   if (flag == nullptr) {
     return false;
@@ -1622,7 +1511,7 @@ bool GetCommandLineOption(const char* name, string* value) {
 bool GetCommandLineFlagInfo(const char* name, CommandLineFlagInfo* OUTPUT) {
   if (nullptr == name) return false;
   FlagRegistry* const registry = FlagRegistry::GlobalRegistry();
-  FlagRegistryLock frl(registry);
+  std::lock_guard lock(registry->mutex());
   CommandLineFlag* flag = registry->FindFlagLocked(name);
   if (flag == nullptr) {
     return false;
@@ -1646,7 +1535,7 @@ string SetCommandLineOptionWithMode(const char* name, const char* value,
                                     FlagSettingMode set_mode) {
   string result;
   FlagRegistry* const registry = FlagRegistry::GlobalRegistry();
-  FlagRegistryLock frl(registry);
+  std::lock_guard lock(registry->mutex());
   CommandLineFlag* flag = registry->FindFlagLocked(name);
   if (flag) {
     CommandLineFlagParser parser(registry);
@@ -1678,30 +1567,20 @@ class FlagSaverImpl {
   // Constructs an empty FlagSaverImpl object.
   explicit FlagSaverImpl(FlagRegistry* main_registry)
       : main_registry_(main_registry) { }
-  ~FlagSaverImpl() {
-    // reclaim memory from each of our CommandLineFlags
-    vector<CommandLineFlag*>::const_iterator it;
-    for (it = backup_registry_.begin(); it != backup_registry_.end(); ++it)
-      delete *it;
-  }
-
   // Saves the flag states from the flag registry into this object.
   // It's an error to call this more than once.
   // Must be called when the registry mutex is not held.
   void SaveFromRegistry() {
-    FlagRegistryLock frl(main_registry_);
+    std::lock_guard lock(main_registry_->mutex());
     assert(backup_registry_.empty());   // call only once!
-    for (FlagRegistry::FlagConstIterator it = main_registry_->flags_.begin();
-         it != main_registry_->flags_.end();
-         ++it) {
-      const CommandLineFlag* main = it->second;
-      // Sets up all the const variables in backup correctly
-      CommandLineFlag* backup = new CommandLineFlag(
+    backup_registry_.reserve(main_registry_->flags_.size());
+    for (const auto& entry : main_registry_->flags_) {
+      const auto& main = entry.second;
+      auto backup = std::make_unique<CommandLineFlag>(
           main->name(), main->help(), main->filename(),
-          main->current_->New(), main->defvalue_->New());
-      // Sets up all the non-const variables in backup correctly
+          main->current_.New(), main->defvalue_.New());
       backup->CopyFrom(*main);
-      backup_registry_.push_back(backup);   // add it to a convenient list
+      backup_registry_.push_back(std::move(backup));
     }
   }
 
@@ -1710,32 +1589,28 @@ class FlagSaverImpl {
   // the SaveFromRegistry; if they were, that's trouble!  Must be
   // called when the registry mutex is not held.
   void RestoreToRegistry() {
-    FlagRegistryLock frl(main_registry_);
-    vector<CommandLineFlag*>::const_iterator it;
-    for (it = backup_registry_.begin(); it != backup_registry_.end(); ++it) {
-      CommandLineFlag* main = main_registry_->FindFlagLocked((*it)->name());
-      if (main != nullptr) {       // if nullptr, flag got deleted from registry(!)
-        main->CopyFrom(**it);
-      }
+    std::lock_guard lock(main_registry_->mutex());
+    for (const auto& backup : backup_registry_) {
+      if (auto* main = main_registry_->FindFlagLocked(backup->name()))
+        main->CopyFrom(*backup);
     }
   }
 
  private:
   FlagRegistry* const main_registry_;
-  vector<CommandLineFlag*> backup_registry_;
+  vector<std::unique_ptr<CommandLineFlag>> backup_registry_;
 
   FlagSaverImpl(const FlagSaverImpl&) = delete;
   FlagSaverImpl& operator=(const FlagSaverImpl&) = delete;
 };
 
 FlagSaver::FlagSaver()
-    : impl_(new FlagSaverImpl(FlagRegistry::GlobalRegistry())) {
+    : impl_(std::make_unique<FlagSaverImpl>(FlagRegistry::GlobalRegistry())) {
   impl_->SaveFromRegistry();
 }
 
 FlagSaver::~FlagSaver() {
   impl_->RestoreToRegistry();
-  delete impl_;
 }
 
 
@@ -1790,9 +1665,10 @@ bool ReadFlagsFromString(const string& flagfilecontents,
   saved_states.SaveFromRegistry();
 
   CommandLineFlagParser parser(registry);
-  registry->Lock();
-  parser.ProcessOptionsFromStringLocked(flagfilecontents, SET_FLAGS_VALUE);
-  registry->Unlock();
+  {
+    std::lock_guard lock(registry->mutex());
+    parser.ProcessOptionsFromStringLocked(flagfilecontents, SET_FLAGS_VALUE);
+  }
   // Should we handle --help and such when reading flags from a string?  Sure.
   HandleCommandLineHelpFlags();
   if (parser.ReportErrors()) {
@@ -1812,8 +1688,9 @@ bool AppendFlagsIntoFile(const string& filename, const char *prog_name) {
     return false;
   }
 
+  FileHandle file(fp, std::fclose);
   if (prog_name)
-    fprintf(fp, "%s\n", prog_name);
+    fprintf(file.get(), "%s\n", prog_name);
 
   vector<CommandLineFlagInfo> flags;
   GetAllFlags(&flags);
@@ -1825,10 +1702,8 @@ bool AppendFlagsIntoFile(const string& filename, const char *prog_name) {
       break;
     }
   }
-  fprintf(fp, "%s", TheseCommandlineFlagsIntoString(flags).c_str());
-
-  fclose(fp);
-  return true;
+  return fprintf(file.get(), "%s", TheseCommandlineFlagsIntoString(flags).c_str()) >= 0 &&
+         std::fflush(file.get()) == 0;
 }
 
 bool ReadFromFlagsFile(const string& filename, const char* prog_name,
@@ -1949,12 +1824,13 @@ static uint32 ParseCommandLineFlagsInternal(int* argc, char*** argv,
   // may be important).  But sometimes apps set FLAGS_tryfromenv/etc.
   // manually before calling ParseCommandLineFlags.  We want to evaluate
   // those too, as if they were the first flags on the commandline.
-  registry->Lock();
-  parser.ProcessFlagfileLocked(FLAGS_flagfile, SET_FLAGS_VALUE);
-  // Last arg here indicates whether flag-not-found is a fatal error or not
-  parser.ProcessFromenvLocked(FLAGS_fromenv, SET_FLAGS_VALUE, true);
-  parser.ProcessFromenvLocked(FLAGS_tryfromenv, SET_FLAGS_VALUE, false);
-  registry->Unlock();
+  {
+    std::lock_guard lock(registry->mutex());
+    parser.ProcessFlagfileLocked(FLAGS_flagfile, SET_FLAGS_VALUE);
+    // Last arg here indicates whether flag-not-found is a fatal error or not
+    parser.ProcessFromenvLocked(FLAGS_fromenv, SET_FLAGS_VALUE, true);
+    parser.ProcessFromenvLocked(FLAGS_tryfromenv, SET_FLAGS_VALUE, false);
+  }
 
   // Now get the flags specified on the commandline
   const int r = parser.ParseNewCommandLineFlags(argc, argv, remove_flags);
@@ -1997,18 +1873,15 @@ void AllowCommandLineReparsing() {
 }
 
 void ReparseCommandLineNonHelpFlags() {
-  // We make a copy of argc and argv to pass in
-  const vector<string>& argvs = GetArgvs();
-  int tmp_argc = static_cast<int>(argvs.size());
-  char** tmp_argv = new char* [tmp_argc + 1];
-  for (int i = 0; i < tmp_argc; ++i)
-    tmp_argv[i] = strdup(argvs[i].c_str());   // TODO(csilvers): don't dup
+  auto args = GetArgvs();
+  vector<char*> argv;
+  argv.reserve(args.size() + 1);
+  for (auto& arg : args) argv.push_back(arg.data());
+  argv.push_back(nullptr);
 
-  ParseCommandLineNonHelpFlags(&tmp_argc, &tmp_argv, false);
-
-  for (int i = 0; i < tmp_argc; ++i)
-    free(tmp_argv[i]);
-  delete[] tmp_argv;
+  int argc = static_cast<int>(args.size());
+  char** data = argv.data();
+  ParseCommandLineNonHelpFlags(&argc, &data, false);
 }
 
 void ShutDownCommandLineFlags() {
