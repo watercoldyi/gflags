@@ -38,6 +38,14 @@ set(GFLAGS_BUILD_gflags_nothreads_LIB OFF)
 
 动态读写同一参数时，所有线程都应使用 `GetCommandLineOption` 和 `SetCommandLineOption`。直接访问 `FLAGS_xxx` 不会加锁，适合启动时解析、之后只读的参数。
 
+## 字符串参数与生命周期
+
+在其他源文件中使用字符串参数时，将 `DECLARE_string(name)` 放在读取它的全局对象之前。声明和定义会共用同一个初始化函数，默认值只求值一次。默认值表达式应避免依赖其他源文件中尚未初始化的全局对象。
+
+升级到此版本时，请一起重新编译定义和声明字符串参数的模块，并确保链接了对应的定义。只声明未使用的字符串参数也会引用初始化函数。
+
+程序退出时会自动清理注册表。若要主动调用 `ShutDownCommandLineFlags()`，应先停止所有使用参数的线程。重复调用会保持注册表为空。
+
 ## 使用已安装的库
 
 默认安装后，`find_package` 也提供 `gflags::gflags` 目标。

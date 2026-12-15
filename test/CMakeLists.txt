@@ -179,6 +179,14 @@ add_executable (gflags_declare_test gflags_declare_test.cc gflags_declare_flags.
 add_test(NAME gflags_declare COMMAND gflags_declare_test --message "Hello gflags!")
 set_tests_properties(gflags_declare PROPERTIES PASS_REGULAR_EXPRESSION "Hello gflags!")
 
+# Exercise both translation unit orders, with and without explicit shutdown.
+add_executable(gflags_reader_first string_lifetime.cc string_definition.cc)
+add_executable(gflags_definition_first string_definition.cc string_lifetime.cc)
+foreach (target IN ITEMS gflags_reader_first gflags_definition_first)
+  add_test(NAME ${target} COMMAND ${target})
+  add_test(NAME ${target}_shutdown COMMAND ${target} shutdown)
+endforeach ()
+
 # ----------------------------------------------------------------------------
 # qnx specific test installation (ctest not compatible)
 if (QNX)

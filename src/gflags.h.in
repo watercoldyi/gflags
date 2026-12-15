@@ -78,10 +78,12 @@
 #ifndef GFLAGS_GFLAGS_H_
 #define GFLAGS_GFLAGS_H_
 
+#include <cstddef>
 #include <memory>
 #include <new>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "gflags/gflags_declare.h" // IWYU pragma: export
@@ -376,32 +378,13 @@ extern GFLAGS_DLL_DECL void AllowCommandLineReparsing();
 // since their flags are not registered until they are loaded.
 extern GFLAGS_DLL_DECL void ReparseCommandLineNonHelpFlags();
 
-// Clean up memory allocated by flags.  This is only needed to reduce
-// the quantity of "potentially leaked" reports emitted by memory
-// debugging tools such as valgrind.  It is not required for normal
-// operation, or for the google perftools heap-checker.  It must only
-// be called when the process is about to exit, and all threads that
-// might access flags are quiescent.  Referencing flags after this is
-// called will have unexpected consequences.  This is not safe to run
-// when multiple threads might be running: the function is
-// thread-hostile.
+// Release registry entries after all flag users have stopped. This is optional
+// and may be called more than once. It does not destroy FLAGS_* storage.
 extern GFLAGS_DLL_DECL void ShutDownCommandLineFlags();
 
 
 // --------------------------------------------------------------------
-// Now come the command line flag declaration/definition macros that
-// will actually be used.  They're kind of hairy.  A major reason
-// for this is initialization: we want people to be able to access
-// variables in global constructors and have that not crash, even if
-// their global constructor runs before the global constructor here.
-// (Obviously, we can't guarantee the flags will have the correct
-// default value in that case, but at least accessing them is safe.)
-// The only way to do that is have flags point to a static buffer.
-// So we make one, using a union to ensure proper alignment, and
-// then use placement-new to actually set up the flag with the
-// correct default value.  In the same vein, we have to worry about
-// flag access in global destructors, so FlagRegisterer has to be
-// careful never to destroy the flag-values it constructs.
+// Flag definitions and registration
 //
 // Note that when we define a flag variable FLAGS_<name>, we also
 // preemptively define a junk variable, FLAGS_no<name>.  This is to
@@ -525,64 +508,51 @@ extern GFLAGS_DLL_DECL const char kStrippedFlagHelp[];
 #define DEFINE_double(name, val, txt) \
    DEFINE_VARIABLE(double, D, name, val, txt)
 
-// Strings are trickier, because they're not a POD, so we can't
-// construct them at static-initialization time (instead they get
-// constructed at global-constructor time, which is much later).  To
-// try to avoid crashes in that case, we use a char buffer to store
-// the string, which we can static-initialize, and then placement-new
-// into it later.  It's not perfect, but the best we can do.
-
 namespace fLS {
 
-inline clstring* dont_pass0toDEFINE_string(char *stringspot,
-                                           const char *value) {
-  return new(stringspot) clstring(value);
-}
-inline clstring* dont_pass0toDEFINE_string(char *stringspot,
-                                           const clstring &value) {
-  return new(stringspot) clstring(value);
-}
-inline clstring* dont_pass0toDEFINE_string(char *stringspot,
-                                           int) = delete;
+// The exported reference must bind to a fixed address before dynamic
+// initialization. Its first declaration or definition starts the string lifetime.
+union StringSlot {
+  constexpr StringSlot() : empty{} {}
+  ~StringSlot() {}
+  char empty;
+  clstring current;
+};
 
-// Auxiliary class used to explicitly call destructor of string objects
-// allocated using placement new during static program deinitialization.
-// The destructor MUST be an inline function such that the explicit
-// destruction occurs in the same compilation unit as the placement new.
-class StringFlagDestructor {
-  void *current_storage_;
-  void *defvalue_storage_;
-
-public: 
-
-  StringFlagDestructor(void *current, void *defvalue)
-  : current_storage_(current), defvalue_storage_(defvalue) {}
-
-  ~StringFlagDestructor() {
-    reinterpret_cast<clstring*>(current_storage_ )->~clstring();
-    reinterpret_cast<clstring*>(defvalue_storage_)->~clstring();
+class StringFlag {
+ public:
+  StringFlag(StringSlot& slot, clstring value, const char* name,
+             const char* help, const char* file)
+      : default_(std::move(value)), current_(new (&slot.current) clstring(default_)) {
+    ::GFLAGS_NAMESPACE::FlagRegisterer registration(
+        name, help, file, current_.get(), &default_);
   }
+  StringFlag(StringSlot&, int, const char*, const char*, const char*) = delete;
+  StringFlag(StringSlot&, std::nullptr_t, const char*, const char*, const char*) = delete;
+  ~StringFlag() { Unregister(); }
+
+ private:
+  GFLAGS_DLL_DECL void Unregister();
+
+  struct Destroy {
+    void operator()(clstring* value) const { std::destroy_at(value); }
+  };
+  clstring default_;
+  std::unique_ptr<clstring, Destroy> current_;
 };
 
 }  // namespace fLS
 
-// We need to define a var named FLAGS_no##name so people don't define
-// --string and --nostring.  And we need a temporary place to put val
-// so we don't have to evaluate it twice.  Two great needs that go
-// great together!
 #define DEFINE_string(name, val, txt)                                       \
   namespace fLS {                                                           \
-    using ::fLS::clstring;                                                  \
-    using ::fLS::StringFlagDestructor;                                      \
-    static union { void* align; char s[sizeof(clstring)]; } s_##name[2];    \
-    clstring* const FLAGS_no##name = ::fLS::                                \
-                                   dont_pass0toDEFINE_string(s_##name[0].s, \
-                                                             val);          \
-    static GFLAGS_NAMESPACE::FlagRegisterer o_##name(                       \
-        #name, MAYBE_STRIPPED_HELP(txt), __FILE__,                          \
-        FLAGS_no##name, new (s_##name[1].s) clstring(*FLAGS_no##name));     \
-    static StringFlagDestructor d_##name(s_##name[0].s, s_##name[1].s);     \
-    GFLAGS_DLL_DEFINE_FLAG clstring& FLAGS_##name = *FLAGS_no##name;        \
+    static ::fLS::StringSlot FLAGS_no##name;                                \
+    GFLAGS_DLL_DEFINE_FLAG ::fLS::clstring& FLAGS_##name =                  \
+        FLAGS_no##name.current;                                             \
+    GFLAGS_DLL_DEFINE_FLAG void InitStringFlag_##name() {                   \
+      static ::fLS::StringFlag storage_##name(                              \
+          FLAGS_no##name, val, #name, MAYBE_STRIPPED_HELP(txt), __FILE__);  \
+    }                                                                       \
+    static const bool o_##name = (InitStringFlag_##name(), true);           \
   }                                                                         \
   using fLS::FLAGS_##name
 
