@@ -76,4 +76,4 @@ find_package(gflags CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE gflags::gflags)
 ```
 
-[使用文档](https://gflags.github.io/gflags/) · [许可证](COPYING.txt)
+[使用文档](https://gflags.github.io/gflags/) · [BSD-3-Clause 许可证](LICENSE)
