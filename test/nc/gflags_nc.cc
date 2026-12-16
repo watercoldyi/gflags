@@ -53,6 +53,16 @@ DEFINE_bool(some_bool_flag_3,
             "false",
             "false in in quotes, which is wrong");
 
+#elif defined(TEST_NC_SET_FLAG_MISMATCH)
+
+DEFINE_int32(timeout, 30, "");
+bool changed = GFLAGS_NAMESPACE::SetFlag(&FLAGS_timeout, 1.5);
+
+#elif defined(TEST_NC_GET_FLAG_POINTER)
+
+DEFINE_int32(timeout, 30, "");
+auto value = GFLAGS_NAMESPACE::GetFlag(&FLAGS_timeout);
+
 #elif defined(TEST_NC_SANITY)
 
 DEFINE_bool(some_bool_flag_4,

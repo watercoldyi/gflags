@@ -61,6 +61,8 @@ using GFLAGS_NAMESPACE::ProgramInvocationName;
 using GFLAGS_NAMESPACE::ProgramInvocationShortName;
 using GFLAGS_NAMESPACE::ProgramUsage;
 using GFLAGS_NAMESPACE::VersionString;
+using GFLAGS_NAMESPACE::GetFlag;
+using GFLAGS_NAMESPACE::SetFlag;
 using GFLAGS_NAMESPACE::GetCommandLineOption;
 using GFLAGS_NAMESPACE::GetCommandLineFlagInfo;
 using GFLAGS_NAMESPACE::GetCommandLineFlagInfoOrDie;

@@ -50,6 +50,14 @@ add_test (
 
 # ----------------------------------------------------------------------------
 # unit tests
+add_executable(gflags_flag_access flag_access.cc)
+if (BUILD_gflags_LIB)
+  target_compile_definitions(gflags_flag_access PRIVATE GFLAGS_TEST_THREADS)
+  target_link_libraries(gflags_flag_access PRIVATE Threads::Threads)
+endif ()
+add_test(NAME flag_access COMMAND gflags_flag_access)
+set_tests_properties(flag_access PROPERTIES TIMEOUT 15)
+
 configure_file (gflags_unittest.cc gflags_unittest-main.cc COPYONLY)
 configure_file (gflags_unittest.cc gflags_unittest_main.cc COPYONLY)
 
@@ -235,6 +243,8 @@ if (BUILD_NC_TESTS)
   add_gflags_build_test (nc_int_instead_of_bool  nc 1)
   add_gflags_build_test (nc_bool_in_quotes       nc 1)
   add_gflags_build_test (nc_define_string_with_0 nc 1)
+  add_gflags_build_test (nc_set_flag_mismatch    nc 1)
+  add_gflags_build_test (nc_get_flag_pointer     nc 1)
 endif ()
 
 # ----------------------------------------------------------------------------

@@ -107,7 +107,7 @@ namespace GFLAGS_NAMESPACE {
 // DEFINE_string, etc. at the bottom of this file.  You may also find
 // it useful to register a validator with the flag.  This ensures that
 // when the flag is parsed from the commandline, or is later set via
-// SetCommandLineOption, we call the validation function. It is _not_
+// SetFlag or SetCommandLineOption, we call the validation function. It is _not_
 // called when you assign the value to the flag directly using the = operator.
 //
 // The validation function should return true if the flag value is valid, and
@@ -168,7 +168,7 @@ struct CommandLineFlagInfo {
   bool has_validator_fn;       // true if RegisterFlagValidator called on this flag
   bool is_default;             // true if the flag has the default value and
                                // has not been set explicitly from the cmdline
-                               // or via SetCommandLineOption
+                               // or via SetFlag or SetCommandLineOption
   const void* flag_ptr;        // pointer to the flag's current value (i.e. FLAGS_foo)
 };
 
@@ -209,8 +209,31 @@ extern GFLAGS_DLL_DECL const char* VersionString();                // string set
 // or whatever, and set them by calling "FLAGS_foo = bar" (or, more
 // commonly, via the DEFINE_foo macro).  But if you need a bit more
 // control, we have programmatic ways to get/set the flags as well.
-// These programmatic ways to access flags are thread-safe, but direct
-// access is only thread-compatible.
+// In threaded builds these functions share the registry lock. Do not mix
+// concurrent writes with direct access to FLAGS_*.
+
+namespace internal {
+template <typename T>
+using EnableFlag = std::enable_if_t<
+    std::is_same_v<T, bool> || std::is_same_v<T, int32> ||
+    std::is_same_v<T, uint32> || std::is_same_v<T, int64> ||
+    std::is_same_v<T, uint64> || std::is_same_v<T, double> ||
+    std::is_same_v<T, std::string>, int>;
+}  // namespace internal
+
+// GetFlag(FLAGS_name) returns a copy. The argument must be a registered flag.
+template <typename T, internal::EnableFlag<T> = 0>
+GFLAGS_DLL_DECL T GetFlag(const T& flag);
+
+// SetFlag(&FLAGS_name, value) validates and sets the current value. Returns
+// false for unregistered flags, failed validation and the recursive options
+// flagfile, fromenv and tryfromenv. Use SetCommandLineOption for those options.
+template <typename T, internal::EnableFlag<T> = 0>
+GFLAGS_DLL_DECL bool SetFlag(T* flag, const T& value);
+
+inline bool SetFlag(std::string* flag, const char* value) {
+  return value && SetFlag(flag, std::string(value));
+}
 
 // Return true iff the flagname was found.
 // OUTPUT is set to the flag's value, or unchanged if we return false.

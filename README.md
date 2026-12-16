@@ -36,7 +36,28 @@ set(GFLAGS_BUILD_gflags_LIB ON)
 set(GFLAGS_BUILD_gflags_nothreads_LIB OFF)
 ```
 
-动态读写同一参数时，所有线程都应使用 `GetCommandLineOption` 和 `SetCommandLineOption`。直接访问 `FLAGS_xxx` 不会加锁，适合启动时解析、之后只读的参数。
+## 运行时读写参数
+
+启动时解析、之后只读的参数可以直接读取 `FLAGS_xxx`。对于运行时还会修改的参数，在线程安全版本中使用 `GetFlag` 和 `SetFlag`。
+
+```cpp
+DEFINE_int32(timeout, 30, "Request timeout in seconds");
+DEFINE_string(log_level, "info", "Log level");
+
+bool EnableDebug() {
+    return gflags::SetFlag(&FLAGS_log_level, "debug");
+}
+
+void Run() {
+    auto timeout = gflags::GetFlag(FLAGS_timeout);
+    auto level = gflags::GetFlag(FLAGS_log_level);
+}
+```
+
+- `GetFlag` 只接受已注册的参数，返回值副本，包括 `std::string`。
+- `SetFlag` 要求值与参数类型一致，字符串参数也接受 C 字符串。设置成功返回 `true`，未注册或校验失败时返回 `false`，原值不变。设置当前值不会更改默认值。
+- 按名称访问可用 `GetCommandLineOption` 和 `SetCommandLineOption`。这两个接口与类型化接口共用同一把锁。`flagfile`、`fromenv` 和 `tryfromenv` 会触发额外解析，`SetFlag` 拒绝写入，请使用 `SetCommandLineOption`。
+- 存在并发写入时，所有线程都应通过上述接口访问该参数。直接读写 `FLAGS_xxx` 不会加锁。单线程版 `gflags_nothreads` 不提供并发保护。
 
 ## 字符串参数与生命周期
 

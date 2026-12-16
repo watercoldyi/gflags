@@ -279,10 +279,19 @@ class CommandLineFlag {
 
   void FillCommandLineFlagInfo(CommandLineFlagInfo* result);
   bool Set(const char* text, FlagSettingMode mode, string* msg);
+  template <typename T>
+  bool SetValue(const T& value) {
+    auto* state = std::get_if<FlagState<T&>>(&state_);
+    return state && Assign(*state, value, SET_FLAGS_VALUE, nullptr);
+  }
+
   Flags::Snapshot Save() const;
   void Restore(const Flags::Snapshot& snapshot);
 
  private:
+  template <typename T>
+  bool Assign(FlagState<T&>& state, const T& value, FlagSettingMode mode, string* msg);
+
   const char* const name_;
   const char* const help_;
   const char* const file_;
@@ -321,24 +330,30 @@ bool CommandLineFlag::Set(const char* text, FlagSettingMode mode, string* msg) {
                              kError, text, type_name(), name_);
       return false;
     }
-    if (state.validator && !state.validator(name_, value)) {
-      if (msg) StringAppendF(msg, "%sfailed validation of new value '%s' for flag '%s'\n",
-                             kError, FormatValue(value).c_str(), name_);
-      return false;
-    }
-
-    if (mode == SET_FLAGS_DEFAULT) {
-      state.default_value = value;
-      if (!state.modified) state.current = value;
-    } else if (mode == SET_FLAGS_VALUE || mode == SET_FLAG_IF_DEFAULT) {
-      state.current = value;
-      state.modified = true;
-    } else {
-      return false;
-    }
-    if (msg) StringAppendF(msg, "%s set to %s\n", name_, FormatValue(value).c_str());
-    return true;
+    return Assign(state, value, mode, msg);
   }, state_);
+}
+
+template <typename T>
+bool CommandLineFlag::Assign(FlagState<T&>& state, const T& value,
+                             FlagSettingMode mode, string* msg) {
+  if (state.validator && !state.validator(name_, value)) {
+    if (msg) StringAppendF(msg, "%sfailed validation of new value '%s' for flag '%s'\n",
+                           kError, FormatValue(value).c_str(), name_);
+    return false;
+  }
+
+  if (mode == SET_FLAGS_DEFAULT) {
+    state.default_value = value;
+    if (!state.modified) state.current = value;
+  } else if (mode == SET_FLAGS_VALUE || mode == SET_FLAG_IF_DEFAULT) {
+    state.current = value;
+    state.modified = true;
+  } else {
+    return false;
+  }
+  if (msg) StringAppendF(msg, "%s set to %s\n", name_, FormatValue(value).c_str());
+  return true;
 }
 
 Flags::Snapshot CommandLineFlag::Save() const {
@@ -1024,22 +1039,42 @@ FlagRegisterer::FlagRegisterer(const char* name,
       name, help, filename, current_storage, defvalue_storage));
 }
 
-// Force compiler to generate code for the given template specialization.
-#define INSTANTIATE_FLAG_REGISTERER_CTOR(type)                  \
+template <typename T, internal::EnableFlag<T>>
+T GetFlag(const T& flag) {
+  auto* registry = FlagRegistry::GlobalRegistry();
+  std::lock_guard lock(registry->mutex());
+  assert(registry->FindFlagViaPtrLocked(&flag));
+  return flag;
+}
+
+template <typename T, internal::EnableFlag<T>>
+bool SetFlag(T* flag, const T& value) {
+  auto* registry = FlagRegistry::GlobalRegistry();
+  std::lock_guard lock(registry->mutex());
+  if constexpr (std::is_same_v<T, string>) {
+    if (flag == &FLAGS_flagfile || flag == &FLAGS_fromenv || flag == &FLAGS_tryfromenv)
+      return false;
+  }
+  auto* entry = registry->FindFlagViaPtrLocked(flag);
+  return entry && entry->SetValue(value);
+}
+
+#define INSTANTIATE_FLAG_API(type)                              \
+  template GFLAGS_DLL_DECL type GetFlag(const type&);           \
+  template GFLAGS_DLL_DECL bool SetFlag(type*, const type&);   \
   template GFLAGS_DLL_DECL FlagRegisterer::FlagRegisterer(      \
       const char* name, const char* help, const char* filename, \
       type* current_storage, type* defvalue_storage)
 
-// Do this for all supported flag types.
-INSTANTIATE_FLAG_REGISTERER_CTOR(bool);
-INSTANTIATE_FLAG_REGISTERER_CTOR(int32);
-INSTANTIATE_FLAG_REGISTERER_CTOR(uint32);
-INSTANTIATE_FLAG_REGISTERER_CTOR(int64);
-INSTANTIATE_FLAG_REGISTERER_CTOR(uint64);
-INSTANTIATE_FLAG_REGISTERER_CTOR(double);
-INSTANTIATE_FLAG_REGISTERER_CTOR(std::string);
+INSTANTIATE_FLAG_API(bool);
+INSTANTIATE_FLAG_API(int32);
+INSTANTIATE_FLAG_API(uint32);
+INSTANTIATE_FLAG_API(int64);
+INSTANTIATE_FLAG_API(uint64);
+INSTANTIATE_FLAG_API(double);
+INSTANTIATE_FLAG_API(std::string);
 
-#undef INSTANTIATE_FLAG_REGISTERER_CTOR
+#undef INSTANTIATE_FLAG_API
 
 // --------------------------------------------------------------------
 // GetAllFlags()
